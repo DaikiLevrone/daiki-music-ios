@@ -1,4 +1,4 @@
-name: Daiki Music native iOS IPA
+name: Daiki Music iOS original feed and native preview
 on:
   workflow_dispatch:
     inputs:
@@ -46,6 +46,32 @@ jobs:
           set -euo pipefail
           udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; p=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in sorted(p,reverse=True) for d in p[k] if "iPhone" in d["name"] and d["isAvailable"]))')"
           xcodebuild test -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+      - name: Capture native iPhone simulator modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; p=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in sorted(p,reverse=True) for d in p[k] if "iPhone" in d["name"] and d["isAvailable"]))')"
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl status_bar "$udid" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          xcodebuild build -project DaikiMusic.xcodeproj -scheme DaikiMusic -configuration Debug -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$RUNNER_TEMP/daiki-preview" CODE_SIGNING_ALLOWED=NO
+          app="$RUNNER_TEMP/daiki-preview/Build/Products/Debug-iphonesimulator/DaikiMusic.app"
+          xcrun simctl install "$udid" "$app"
+          mkdir -p screenshots
+          for screen in home new radio library search player lyrics queue account; do
+            xcrun simctl terminate "$udid" app.daiki.music.ios || true
+            SIMCTL_CHILD_DAIKI_PREVIEW="$screen" xcrun simctl launch "$udid" app.daiki.music.ios
+            sleep 3
+            xcrun simctl io "$udid" screenshot "screenshots/$screen.png"
+            test -s "screenshots/$screen.png"
+          done
+          test "$(find screenshots -name '*.png' | wc -l | tr -d ' ')" = 9
+      - name: Upload simulator screenshots (synthetic preview metadata)
+        uses: actions/upload-artifact@v6
+        with:
+          name: DaikiMusic-iOS-native-simulator-screenshots
+          path: ios-native/screenshots
+          if-no-files-found: error
       - name: Compile single device IPA
         shell: bash
         run: |

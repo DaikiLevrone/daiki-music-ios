@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import MediaPlayer
 import UIKit
 import UniformTypeIdentifiers
 import CoreImage
@@ -15,7 +16,17 @@ struct Artwork: View {
         ZStack{
             RoundedRectangle(cornerRadius:side*0.07).fill(Color.secondary.opacity(0.13))
             if let image{Image(uiImage:image).resizable().scaledToFill()}
-            else{Image(systemName:"music.note").font(.system(size:side*0.32,weight:.semibold)).foregroundStyle(.secondary)}
+            else {
+                #if DEBUG && targetEnvironment(simulator)
+                if track.id.hasPrefix("preview-") {
+                    let palette:[Color]=[.pink,.indigo,.teal,.orange,.purple,.blue]
+                    let c=palette[(Int(track.id.split(separator:"-").last ?? "0") ?? 0)%palette.count]
+                    ZStack { LinearGradient(colors:[c,.black],startPoint:.topLeading,endPoint:.bottomTrailing); Circle().stroke(.white.opacity(0.45),lineWidth:side*0.045).padding(side*0.18); Image(systemName:"waveform").font(.system(size:side*0.26,weight:.light)).foregroundStyle(.white) }
+                } else {Image(systemName:"music.note").font(.system(size:side*0.32,weight:.semibold)).foregroundStyle(.secondary)}
+                #else
+                Image(systemName:"music.note").font(.system(size:side*0.32,weight:.semibold)).foregroundStyle(.secondary)
+                #endif
+            }
         }.frame(width:side,height:side).clipped().clipShape(RoundedRectangle(cornerRadius:side*0.07))
         .task(id:track.id){
             image=nil;guard let url=library.imageURL(track)else{return}
@@ -24,6 +35,10 @@ struct Artwork: View {
             if !Task.isCancelled,let data,let decoded=UIImage(data:data){Self.cache.setObject(decoded,forKey:url as NSURL);image=decoded}
         }
     }
+}
+struct SystemVolume:UIViewRepresentable {
+    func makeUIView(context:Context)->MPVolumeView { let v=MPVolumeView();v.showsRouteButton=false;return v }
+    func updateUIView(_ uiView:MPVolumeView,context:Context){}
 }
 struct AirPlayButton:UIViewRepresentable{
     func makeUIView(context:Context)->AVRoutePickerView {let view=AVRoutePickerView();view.tintColor = .white;view.activeTintColor = .systemPink;view.prioritizesVideoDevices=false;return view}
@@ -109,7 +124,11 @@ struct HomePage:View{
                         Button{settings=true}label:{Label("Configurar cuenta",systemImage:"person.crop.circle").font(.headline)}
                             .buttonStyle(.borderedProminent).tint(accent).frame(maxWidth:.infinity)
                     }
-                    Rail(title:"Selecciones para ti",tracks:library.mixed(),side:192)
+                    if library.originalHome.isEmpty {
+                        Text("El feed personal requiere una sesión de Aeri autorizada. Google sincroniza tus playlists, no el inicio de YouTube Music.").font(.footnote).foregroundStyle(.secondary).padding(.horizontal,20)
+                    } else {
+                        ForEach(library.originalHome){shelf in Rail(title:shelf.title,tracks:shelf.tracks,side:192)}
+                    }
                     Rail(title:"Escuchado recientemente",tracks:library.recentTracks())
                     Rail(title:"Tus favoritos",tracks:library.all.filter{library.favorites.contains($0.id)})
                     ForEach(library.playlists.filter{!$0.tracks.isEmpty}.prefix(12)){list in Rail(title:list.name,tracks:Array(list.tracks.prefix(20)))}
@@ -120,6 +139,25 @@ struct HomePage:View{
                 .sheet(isPresented:$settings){AccountPage()}
                 .refreshable{await account.restore()}
         }
+    }
+}
+struct FeedPage:View {
+    let title:String
+    let keywords:[String]
+    @EnvironmentObject var library:MusicLibrary
+    var body:some View {
+        NavigationStack { ScrollView {
+            let shelves=library.originalHome.filter { shelf in keywords.contains { shelf.title.localizedCaseInsensitiveContains($0) } }
+            if shelves.isEmpty { ContentUnavailableView("Sin secciones disponibles",systemImage:"music.note.list",description:Text("Se muestran únicamente las secciones existentes del feed original.")) }
+            else { ForEach(shelves){shelf in Rail(title:shelf.title,tracks:shelf.tracks,side:190)} }
+        }.navigationTitle(title) }
+    }
+}
+struct GroupedLibraryPage:View {
+    let title:String
+    let groups:[String:[MediaTrack]]
+    var body:some View {
+        List(groups.keys.sorted(),id:\.self){key in NavigationLink { TrackList(name:key,tracks:groups[key] ?? []) } label:{Label(key,systemImage:"music.note.list")} }.navigationTitle(title)
     }
 }
 struct LibraryPage:View{
@@ -135,6 +173,10 @@ struct LibraryPage:View{
         NavigationStack{
             List{
                 Section{
+                    NavigationLink{List(library.playlists){list in NavigationLink{PlaylistPage(id:list.id)}label:{Label(list.name,systemImage:"music.note.list")}}.navigationTitle("Playlists")}label:{Label("Playlists",systemImage:"music.note.list")}
+                    NavigationLink{GroupedLibraryPage(title:"Artistas",groups:Dictionary(grouping:library.all,by:{$0.artist}))}label:{Label("Artistas",systemImage:"music.mic")}
+                    NavigationLink{GroupedLibraryPage(title:"Álbumes",groups:Dictionary(grouping:library.all.filter{!$0.album.isEmpty},by:{$0.album}))}label:{Label("Álbumes",systemImage:"square.stack")}
+                    NavigationLink{TrackList(name:"Descargas",tracks:library.local.filter{$0.source == .file})}label:{Label("Descargas",systemImage:"arrow.down.circle")}
                     NavigationLink{TrackList(name:"Favoritos",tracks:library.all.filter{library.favorites.contains($0.id)})}label:{Label("Favoritos",systemImage:"star")}
                     NavigationLink{TrackList(name:"Canciones",tracks:library.all)}label:{Label("Canciones",systemImage:"music.note")}
                     NavigationLink{TrackList(name:"Historial",tracks:library.recentTracks())}label:{Label("Historial",systemImage:"clock")}
@@ -214,6 +256,7 @@ struct AccountPage:View{
     @EnvironmentObject var library:MusicLibrary
     @EnvironmentObject var account:GoogleAccount
     @Environment(\.dismiss) var dismiss
+    @State private var importFeed=false
     var body:some View{NavigationStack{
         Form{
             Section("Cuenta"){
@@ -222,8 +265,12 @@ struct AccountPage:View{
                 if account.loading{ProgressView("Sincronizando…")}
                 if let err=account.error{Text(err).font(.footnote).foregroundStyle(.secondary)}
             }
+            Section("Feed original Aeri"){
+                Button("Seleccionar home.json autorizado",systemImage:"folder"){importFeed=true}
+                Text("Lee las secciones originales en su orden. No solicita contraseñas ni cookies. La API oficial de Google no expone el FYP de YouTube Music.").font(.footnote)
+            }
             Section("Fuentes de música"){Text("La cuenta oficial de Google sincroniza la biblioteca. Para reproducción nativa importa archivos o utiliza una fuente autorizada compatible con AVPlayer. Los títulos externos se abren en YouTube Music.").font(.footnote)}
-        }.navigationTitle("Cuenta").toolbar{ToolbarItem(placement:.confirmationAction){Button("Listo"){dismiss()}}}
+        }.fileImporter(isPresented:$importFeed,allowedContentTypes:[.json]){result in if case .success(let url)=result{library.importOriginalHome(url)}}.navigationTitle("Cuenta").toolbar{ToolbarItem(placement:.confirmationAction){Button("Listo"){dismiss()}}}
     }}
 }
 struct MiniPlayer:View{
@@ -246,24 +293,35 @@ struct MiniPlayer:View{
     var body:some View{MiniPlayer(open:open,compact:placement == .inline)}
 }
 struct RootView:View{
-    enum Page:Hashable{case home,new,library,search}
+    enum Page:Hashable{case home,new,radio,library,search}
     @EnvironmentObject var library:MusicLibrary
     @EnvironmentObject var player:MusicPlayer
     @EnvironmentObject var account:GoogleAccount
     @State private var selection=Page.home
     @State private var nowPlaying=false
+    @State private var previewAccount=false
     var body:some View{
         Group{
             if #available(iOS 26.0,*){modern}
             else{legacy}
         }.tint(accent).sheet(isPresented:$nowPlaying){NowPlayingPage().presentationDetents([.large]).presentationDragIndicator(.visible)}
-        .task{await account.restore()}
+        .task {
+            #if DEBUG && targetEnvironment(simulator)
+            if let route=ProcessInfo.processInfo.environment["DAIKI_PREVIEW"] {
+                switch route {case "new":selection = .new;case "radio":selection = .radio;case "library":selection = .library;case "search":selection = .search;case "player","lyrics","queue":nowPlaying=true;case "account":previewAccount=true;default:break}
+                return
+            }
+            #endif
+            await account.restore()
+        }
+        .sheet(isPresented:$previewAccount){AccountPage()}
         .alert("Daiki Music",isPresented:Binding(get:{player.error != nil || library.error != nil},set:{if !$0{player.error=nil;library.error=nil}})){Button("Aceptar"){player.error=nil;library.error=nil}}message:{Text(player.error ?? library.error ?? "")}
     }
     @available(iOS 26.0,*)private var modern:some View{
         TabView(selection:$selection){
             Tab("Inicio",systemImage:"house",value:Page.home){HomePage()}
-            Tab("Novedades",systemImage:"square.grid.2x2",value:Page.new){NavigationStack{ScrollView{Rail(title:"Descubre tu música",tracks:library.mixed(),side:190)}.navigationTitle("Novedades")}}
+            Tab("Novedades",systemImage:"square.grid.2x2",value:Page.new){FeedPage(title:"Novedades",keywords:["novedad","new","release","lanzamiento"])}
+            Tab("Radio",systemImage:"radio",value:Page.radio){FeedPage(title:"Radio",keywords:["radio","station","emisora"])}
             Tab("Biblioteca",systemImage:"music.note.house",value:Page.library){LibraryPage()}
             Tab(value:Page.search,role:.search){SearchPage()}
         }.tabBarMinimizeBehavior(.onScrollDown)
@@ -272,6 +330,8 @@ struct RootView:View{
     private var legacy:some View{
         TabView(selection:$selection){
             HomePage().tabItem{Label("Inicio",systemImage:"house")}.tag(Page.home)
+            FeedPage(title:"Novedades",keywords:["novedad","new","release","lanzamiento"]).tabItem{Label("Novedades",systemImage:"square.grid.2x2")}.tag(Page.new)
+            FeedPage(title:"Radio",keywords:["radio","station","emisora"]).tabItem{Label("Radio",systemImage:"radio")}.tag(Page.radio)
             LibraryPage().tabItem{Label("Biblioteca",systemImage:"music.note.house")}.tag(Page.library)
             SearchPage().tabItem{Label("Buscar",systemImage:"magnifyingglass")}.tag(Page.search)
         }.safeAreaInset(edge:.bottom,spacing:0){if player.current != nil{MiniPlayer(open:{nowPlaying=true}).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal,10)}}
@@ -316,6 +376,7 @@ struct NowPlayingPage:View{
                             Button{player.toggle()}label:{Image(systemName:player.playing ? "pause.fill":"play.fill").font(.system(size:52,weight:.semibold)).frame(width:72)}
                             Button{player.next()}label:{Image(systemName:"forward.fill").font(.system(size:32,weight:.semibold))}
                         }.frame(maxWidth:.infinity)
+                        SystemVolume().frame(height:28)
                         HStack{
                             Button{withAnimation(.easeInOut(duration:0.22)){mode = mode==1 ? 0:1}}label:{Image(systemName:"quote.bubble").font(.title2)}.foregroundStyle(mode==1 ? accent : .white)
                             Spacer();AirPlayButton().frame(width:36,height:36);Spacer()
@@ -325,6 +386,10 @@ struct NowPlayingPage:View{
                     .fileImporter(isPresented:$importLyrics,allowedContentTypes:[UTType(filenameExtension:"lrc") ?? .plainText]){result in if case .success(let url)=result{library.importLyrics(url,for:track)}}
                     .onChange(of:player.currentArtwork){_,image in if let image{bg=averageColor(image)}}
                 }
+            }.onAppear{
+                #if DEBUG && targetEnvironment(simulator)
+                if let r=ProcessInfo.processInfo.environment["DAIKI_PREVIEW"] {mode=r=="lyrics" ? 1 : r=="queue" ? 2 : 0}
+                #endif
             }.gesture(DragGesture(minimumDistance:25).onEnded{v in if v.startLocation.y<80&&v.translation.height>100{dismiss()}})
         }
     }
@@ -374,6 +439,12 @@ struct LyricsView:View{
     @StateObject private var library:MusicLibrary
     @StateObject private var player:MusicPlayer
     @StateObject private var account:GoogleAccount
-    init(){let l=MusicLibrary();_library=StateObject(wrappedValue:l);_player=StateObject(wrappedValue:MusicPlayer(library:l));_account=StateObject(wrappedValue:GoogleAccount(library:l))}
+    init(){
+        let l=MusicLibrary();let p=MusicPlayer(library:l)
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["DAIKI_PREVIEW"] != nil {l.preview();p.preview()}
+        #endif
+        _library=StateObject(wrappedValue:l);_player=StateObject(wrappedValue:p);_account=StateObject(wrappedValue:GoogleAccount(library:l))
+    }
     var body:some Scene{WindowGroup{RootView().environmentObject(library).environmentObject(player).environmentObject(account)}}
 }

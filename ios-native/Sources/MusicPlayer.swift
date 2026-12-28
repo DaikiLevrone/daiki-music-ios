@@ -51,6 +51,9 @@ import Foundation
         }
         registerCommands()
     }
+    #if DEBUG && targetEnvironment(simulator)
+    func preview() { queue=library.local; current=queue.first; index=0; duration=214; elapsed=43; playing=false }
+    #endif
     private func activateAudio() throws {
         try AVAudioSession.sharedInstance().setCategory(.playback,mode:.default,options:[])
         try AVAudioSession.sharedInstance().setActive(true)
@@ -106,7 +109,7 @@ import Foundation
     private func finished(){
         if repeatMode==1{seek(0);resume();return}
         if index+1<queue.count||repeatMode==2{next();return}
-        if autoplay,let current,let candidate=library.mixed().first(where:{$0.canPlay&&$0.id != current.id && !queue.contains($0)}){queue.append(candidate);next();return}
+        if autoplay,let current,let candidate=library.autoplayCandidates().first(where:{$0.canPlay&&$0.id != current.id && !queue.contains($0)}){queue.append(candidate);next();return}
         pause()
     }
     private func update(_ t:CMTime){

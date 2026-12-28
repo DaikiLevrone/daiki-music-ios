@@ -92,16 +92,35 @@ enum MusicMath {
         do { try JSONEncoder().encode(p).write(to: folder.appendingPathComponent("library.json"), options: .atomic) } catch { self.error = error.localizedDescription }
     }
     func replaceAccount(name: String, lists: [MusicPlaylist]) { accountName=name; playlists=lists }
-    func clearAccount() { accountName=""; playlists=[] }
+    func clearAccount() { accountName=""; playlists=[]; originalHome=[] }
     var all: [MediaTrack] {
         var seen = Set<String>(); return (local + playlists.flatMap(\.tracks)).filter { seen.insert($0.id).inserted }
     }
     func recentTracks() -> [MediaTrack] { let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id,$0) }); return history.compactMap { byID[$0] } }
-    func mixed() -> [MediaTrack] {
-        let choices = all.filter { favorites.contains($0.id) || history.contains($0.id) }
-        let pool = choices.isEmpty ? all : choices + all.filter { !favorites.contains($0.id) && !history.contains($0.id) }
-        return Array(MusicMath.rotate(pool, day: Int(Date().timeIntervalSince1970 / 86400), heard: history.count * 7).prefix(24))
+    @Published private(set) var originalHome: [OriginalShelf] = []
+    func importOriginalHome(_ url: URL) {
+        let scoped=url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data=try Data(contentsOf:url)
+            let shelves=try OriginalHome.decode(data)
+            originalHome=shelves
+        } catch { self.error="No se pudo leer un feed autenticado original de Aeri." }
     }
+    func autoplayCandidates() -> [MediaTrack] {
+        let ordered=originalHome.flatMap(\.tracks)
+        return ordered.compactMap { item in all.first { $0.id == item.id && $0.canPlay } }
+    }
+    #if DEBUG && targetEnvironment(simulator)
+    func preview() {
+        let names=["Luz de invierno","Horizonte de cristal","Brisa del sur","Cielo de cobre","Mar en silencio","Luna de papel"]
+        local=names.enumerated().map { i,name in MediaTrack(id:"preview-\(i)",title:name,artist:["Studio Norte","Línea Azul","Marea Solar"][i%3],album:"Colección de prueba",duration:214,source:.file,fileName:"preview.wav") }
+        originalHome=[OriginalShelf(id:0,title:"Para ti · datos de prueba",tracks:Array(local.prefix(4))),OriginalShelf(id:1,title:"Novedades · datos de prueba",tracks:Array(local.suffix(4))),OriginalShelf(id:2,title:"Radio · datos de prueba",tracks:Array(local.prefix(3)))]
+        playlists=[MusicPlaylist(id:"preview-list",name:"Mi colección de prueba",tracks:local)]
+        favorites=[local[0].id];history=local.map(\.id)
+        lyrics[local[0].id]=[LyricCue(start:0,text:"En el borde de la tarde"),LyricCue(start:12,text:"Se dibuja un camino de luz"),LyricCue(start:35,text:"Un cielo nuevo nos espera",words:[WordCue(start:35,text:"Un cielo "),WordCue(start:42,text:"nuevo "),WordCue(start:48,text:"nos espera")]),LyricCue(start:65,text:"Y el viento guarda la calma")]
+    }
+    #endif
     func search(_ q: String) -> [MediaTrack] {
         let words = q.folding(options:[.caseInsensitive,.diacriticInsensitive], locale: .current).split(whereSeparator: \.isWhitespace)
         return all.filter { t in words.allSatisfy { t.searchableText.contains($0) } }
