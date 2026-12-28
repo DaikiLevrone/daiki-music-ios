@@ -25,7 +25,16 @@ jobs:
           set -euo pipefail
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          command -v xcodegen || brew install xcodegen
+          if ! command -v xcodegen >/dev/null; then
+            curl -fL --retry 2 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+            echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  '"$RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+            unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-package"
+            XCODEGEN_BIN="$(find "$RUNNER_TEMP/xcodegen-package" -type f -name xcodegen | head -1)"
+            test -x "$XCODEGEN_BIN"
+            export PATH="$(dirname "$XCODEGEN_BIN"):$PATH"
+          fi
+          xcodegen --version
+          xcrun swiftc -frontend -parse Sources/*.swift
           python3 -m venv "$RUNNER_TEMP/icon-ios"
           "$RUNNER_TEMP/icon-ios/bin/pip" install Pillow==11.3.0
           "$RUNNER_TEMP/icon-ios/bin/python" make-assets.py
