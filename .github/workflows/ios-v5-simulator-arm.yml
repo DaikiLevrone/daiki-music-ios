@@ -1,0 +1,88 @@
+name: Daiki Music iOS v5 simulator validation only
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: macos-15
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: ios-native
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 89913183b4e6d5299681629e2f834091054233c1
+          persist-credentials: false
+      - name: Select known iOS 26.2 ARM runtime and boot fresh simulator
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devicetypes
+          python3 - <<'PY'
+          import json, os, subprocess
+          def sim(*args):
+              return subprocess.check_output(["xcrun","simctl",*args],text=True).strip()
+          runtimes=json.loads(sim("list","runtimes","-j"))["runtimes"]
+          runtime=next(r["identifier"] for r in runtimes if r["isAvailable"] and r["version"]=="26.2" and ".iOS-" in r["identifier"])
+          types=json.loads(sim("list","devicetypes","-j"))["devicetypes"]
+          t=next(t["identifier"] for t in types if t["name"]=="iPhone 17 Pro")
+          udid=sim("create","DaikiPreviewV5",t,runtime)
+          subprocess.run(["xcrun","simctl","boot",udid],check=True,timeout=90)
+          subprocess.run(["xcrun","simctl","bootstatus",udid,"-b"],check=True,timeout=480)
+          with open(os.environ["GITHUB_ENV"],"a") as f:f.write("DAIKI_SIM="+udid+"\n")
+          PY
+      - name: Prepare native project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null; then
+            curl -fL --retry 2 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+            echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  '"$RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+            unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-package"
+            XCODEGEN_BIN="$(find "$RUNNER_TEMP/xcodegen-package" -type f -name xcodegen | head -1)"
+            test -x "$XCODEGEN_BIN"
+            export PATH="$(dirname "$XCODEGEN_BIN"):$PATH"
+          fi
+          python3 -m venv "$RUNNER_TEMP/icon-ios"
+          "$RUNNER_TEMP/icon-ios/bin/pip" install Pillow==11.3.0
+          "$RUNNER_TEMP/icon-ios/bin/python" make-assets.py
+          xcodegen generate --spec project.yml
+      - name: Build and test native simulator
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$DAIKI_SIM" -derivedDataPath "$RUNNER_TEMP/daiki-preview" CODE_SIGNING_ALLOWED=NO
+          xcodebuild test-without-building -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$DAIKI_SIM" -derivedDataPath "$RUNNER_TEMP/daiki-preview" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 CODE_SIGNING_ALLOWED=NO
+      - name: Capture actual iPhone modules
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid="$DAIKI_SIM"
+          xcrun simctl status_bar "$udid" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          app="$RUNNER_TEMP/daiki-preview/Build/Products/Debug-iphonesimulator/DaikiMusic.app"
+          test -d "$app"
+          xcrun simctl install "$udid" "$app"
+          mkdir -p screenshots
+          for screen in home new radio library search artist album player lyrics queue account; do
+            xcrun simctl terminate "$udid" app.daiki.music.ios || true
+            SIMCTL_CHILD_DAIKI_PREVIEW="$screen" xcrun simctl launch --terminate-running-process "$udid" app.daiki.music.ios
+            sleep 12
+            xcrun simctl io "$udid" screenshot "screenshots/$screen.png"
+            test -s "screenshots/$screen.png"
+          done
+          test "$(find screenshots -name '*.png' | wc -l | tr -d ' ')" = 11
+      - name: Upload actual simulator screenshots
+        uses: actions/upload-artifact@v6
+        with:
+          name: DaikiMusic-iOS-native-simulator-screenshots
+          path: ios-native/screenshots
+          if-no-files-found: error
