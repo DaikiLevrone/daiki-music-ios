@@ -1,6 +1,6 @@
 import Foundation
 
-struct OriginalShelf: Identifiable { let id:Int; let title:String; let tracks:[MediaTrack] }
+struct OriginalShelf: Identifiable, Codable { let id:Int; let title:String; let tracks:[MediaTrack]; var songGrid=false; var rowCount=4 }
 enum OriginalHome {
     enum Failure: Error { case invalid }
     static func decode(_ data:Data) throws -> [OriginalShelf] {
@@ -28,8 +28,8 @@ enum OriginalHome {
         }
         return shelves.enumerated().compactMap { i,s in
             guard let kind=s["kind"] as? [String:Any] else{return nil}
-            var items:[MediaTrack]=[]
-            if let songs=kind["Songs"] as? [String:Any],let tracks=songs["tracks"] as? [[String:Any]] {items=tracks.compactMap(track)}
+            var items:[MediaTrack]=[];var songGrid=false;var rowCount=4
+            if let songs=kind["Songs"] as? [String:Any],let tracks=songs["tracks"] as? [[String:Any]] {items=tracks.compactMap(track);songGrid=true;rowCount=min(5,max(2,songs["rows"] as? Int ?? 4))}
             else if let cards=kind["Cards"] as? [[String:Any]] {
                 items=cards.compactMap { c in
                     guard let target=c["target"] as? [String:Any] else{return nil}
@@ -42,7 +42,7 @@ enum OriginalHome {
                     return nil
                 }
             }
-            return items.isEmpty ? nil : OriginalShelf(id:i,title:s["title"] as? String ?? "",tracks:items)
+            return items.isEmpty ? nil : OriginalShelf(id:i,title:s["title"] as? String ?? "",tracks:items,songGrid:songGrid,rowCount:rowCount)
         }
     }
 }

@@ -24,6 +24,20 @@ final class MusicTests: XCTestCase {
         XCTAssertNotEqual(MusicMath.rotate(pool,day:10,heard:0),MusicMath.rotate(pool,day:11,heard:0))
         XCTAssertEqual(Set(MusicMath.rotate(pool,day:10,heard:5)),Set(pool))
     }
+    func testOriginalFeedPreservesShelfTypeAndOrder() throws {
+        let data=Data("""
+        {"logged_in":true,"shelves":[{"title":"Original first","kind":{"Songs":{"rows":3,"tracks":[{"id":"example-1","title":"Synthetic One","artists":[{"name":"Example"}]}]}}},{"title":"Original second","kind":{"Cards":[{"title":"Synthetic Album","target":{"Album":"example-album"}}]}}]}
+        """.utf8)
+        let shelves=try OriginalHome.decode(data)
+        XCTAssertEqual(shelves.map(\.title),["Original first","Original second"])
+        XCTAssertTrue(shelves[0].songGrid)
+        XCTAssertEqual(shelves[0].rowCount,3)
+        XCTAssertFalse(shelves[1].songGrid)
+        XCTAssertFalse(shelves[0].tracks[0].canPlay)
+        let persisted=try JSONEncoder().encode(shelves)
+        let restored=try JSONDecoder().decode([OriginalShelf].self,from:persisted)
+        XCTAssertEqual(restored.map(\.title),shelves.map(\.title))
+    }
     func testUnauthorizedMetadataCannotPlay(){
         let track=MediaTrack(id:"yt:test",title:"Example",artist:"Example Artist",source:.youtubeMetadata,externalURL:URL(string:"https://music.youtube.com/"))
         XCTAssertFalse(track.canPlay)

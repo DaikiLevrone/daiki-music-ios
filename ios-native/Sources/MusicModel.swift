@@ -86,13 +86,15 @@ enum MusicMath {
         if let data = try? Data(contentsOf: folder.appendingPathComponent("library.json")), let m = try? JSONDecoder().decode(Persisted.self, from: data) {
             local=m.tracks; favorites=m.favorites; history=m.history; lyrics=m.lyrics
         }
+        if let data=try? Data(contentsOf:folder.appendingPathComponent("authorized-home-metadata.json")),
+           let shelves=try? JSONDecoder().decode([OriginalShelf].self,from:data){originalHome=shelves}
     }
     func save() {
         let p = Persisted(tracks: local, favorites: favorites, history: history, lyrics: lyrics)
         do { try JSONEncoder().encode(p).write(to: folder.appendingPathComponent("library.json"), options: .atomic) } catch { self.error = error.localizedDescription }
     }
     func replaceAccount(name: String, lists: [MusicPlaylist]) { accountName=name; playlists=lists }
-    func clearAccount() { accountName=""; playlists=[]; originalHome=[] }
+    func clearAccount() { accountName=""; playlists=[]; originalHome=[]; try? FileManager.default.removeItem(at:folder.appendingPathComponent("authorized-home-metadata.json")) }
     var all: [MediaTrack] {
         var seen = Set<String>(); return (local + playlists.flatMap(\.tracks)).filter { seen.insert($0.id).inserted }
     }
@@ -105,6 +107,8 @@ enum MusicMath {
             let data=try Data(contentsOf:url)
             let shelves=try OriginalHome.decode(data)
             originalHome=shelves
+            // Persist only decoded metadata; the raw file and any unneeded fields are never copied.
+            try JSONEncoder().encode(shelves).write(to:folder.appendingPathComponent("authorized-home-metadata.json"),options:.atomic)
         } catch { self.error="No se pudo leer un feed autenticado original de Aeri." }
     }
     func autoplayCandidates() -> [MediaTrack] {
@@ -121,9 +125,13 @@ enum MusicMath {
         lyrics[local[0].id]=[LyricCue(start:0,text:"En el borde de la tarde"),LyricCue(start:12,text:"Se dibuja un camino de luz"),LyricCue(start:35,text:"Un cielo nuevo nos espera",words:[WordCue(start:35,text:"Un cielo "),WordCue(start:42,text:"nuevo "),WordCue(start:48,text:"nos espera")]),LyricCue(start:65,text:"Y el viento guarda la calma")]
     }
     #endif
+    var catalog:[MediaTrack]{
+        var seen=Set<String>()
+        return (all+originalHome.flatMap(\.tracks)).filter{seen.insert($0.id).inserted}
+    }
     func search(_ q: String) -> [MediaTrack] {
         let words = q.folding(options:[.caseInsensitive,.diacriticInsensitive], locale: .current).split(whereSeparator: \.isWhitespace)
-        return all.filter { t in words.allSatisfy { t.searchableText.contains($0) } }
+        return catalog.filter { t in words.allSatisfy { t.searchableText.contains($0) } }
     }
     func noteHeard(_ t: MediaTrack) { if history.first == t.id { return }; history.removeAll { $0 == t.id }; history.insert(t.id, at:0); history=Array(history.prefix(200)); save() }
     func toggleFavorite(_ t: MediaTrack) { if favorites.remove(t.id) == nil { favorites.insert(t.id) }; save() }
