@@ -1,0 +1,3 @@
+[submodule "upstream-tvos"]
+	path = upstream-tvos
+	url = https://github.com/DaikiLevrone/aeri-tvos.git
