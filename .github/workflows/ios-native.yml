@@ -1,0 +1,64 @@
+name: Daiki Music native iOS IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios-native
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare native Xcode project
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          command -v xcodegen || brew install xcodegen
+          python3 -m venv "$RUNNER_TEMP/icon-ios"
+          "$RUNNER_TEMP/icon-ios/bin/pip" install Pillow==11.3.0
+          "$RUNNER_TEMP/icon-ios/bin/python" make-assets.py
+          xcodegen generate --spec project.yml
+          test -s DaikiMusic.xcodeproj/project.pbxproj
+      - name: Native iOS simulator tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; p=json.load(sys.stdin)["devices"]; print(next(d["udid"] for k in sorted(p,reverse=True) for d in p[k] if "iPhone" in d["name"] and d["isAvailable"]))')"
+          xcodebuild test -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO
+      - name: Compile single device IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild archive -project DaikiMusic.xcodeproj -scheme DaikiMusic -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/DaikiMusic.xcarchive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          app="$RUNNER_TEMP/DaikiMusic.xcarchive/Products/Applications/DaikiMusic.app"
+          test -s "$app/DaikiMusic"
+          xcrun lipo "$app/DaikiMusic" -verify_arch arm64
+          xcrun vtool -show-build "$app/DaikiMusic" | grep -w IOS
+          python3 - "$app/Info.plist" <<'PY'
+          import plistlib,sys
+          d=plistlib.load(open(sys.argv[1],"rb"))
+          assert d["CFBundleIdentifier"]=="app.daiki.music.ios"
+          assert d["CFBundleDisplayName"]=="Daiki Music"
+          assert "audio" in d["UIBackgroundModes"]
+          assert d["MinimumOSVersion"]=="17.0"
+          assert "GoogleClientSecret" not in d
+          PY
+          mkdir -p "$RUNNER_TEMP/Payload" dist
+          cp -R "$app" "$RUNNER_TEMP/Payload/"
+          dest="$PWD/dist/DaikiMusic-iOS-unsigned.ipa"
+          (cd "$RUNNER_TEMP" && zip -qry "$dest" Payload)
+          unzip -t "$dest" >/dev/null
+          shasum -a 256 "$dest"
+      - name: Upload the one device IPA
+        uses: actions/upload-artifact@v6
+        with:
+          name: DaikiMusic-iOS-unsigned
+          path: ios-native/dist/DaikiMusic-iOS-unsigned.ipa
+          if-no-files-found: error
