@@ -1,0 +1,379 @@
+import SwiftUI
+import AVKit
+import UIKit
+import UniformTypeIdentifiers
+import CoreImage
+
+private let accent = Color(red:0.96,green:0.25,blue:0.42)
+struct Artwork: View {
+    let track:MediaTrack
+    let side:CGFloat
+    @EnvironmentObject var library:MusicLibrary
+    @State private var image:UIImage?
+    private static let cache=NSCache<NSURL,UIImage>()
+    var body:some View{
+        ZStack{
+            RoundedRectangle(cornerRadius:side*0.07).fill(Color.secondary.opacity(0.13))
+            if let image{Image(uiImage:image).resizable().scaledToFill()}
+            else{Image(systemName:"music.note").font(.system(size:side*0.32,weight:.semibold)).foregroundStyle(.secondary)}
+        }.frame(width:side,height:side).clipped().clipShape(RoundedRectangle(cornerRadius:side*0.07))
+        .task(id:track.id){
+            image=nil;guard let url=library.imageURL(track)else{return}
+            if let hit=Self.cache.object(forKey:url as NSURL){image=hit;return}
+            let data:Data?=url.isFileURL ? (try? Data(contentsOf:url)) : (url.scheme=="https" ? (try? await URLSession.shared.data(from:url).0) : nil)
+            if !Task.isCancelled,let data,let decoded=UIImage(data:data){Self.cache.setObject(decoded,forKey:url as NSURL);image=decoded}
+        }
+    }
+}
+struct AirPlayButton:UIViewRepresentable{
+    func makeUIView(context:Context)->AVRoutePickerView {let view=AVRoutePickerView();view.tintColor = .white;view.activeTintColor = .systemPink;view.prioritizesVideoDevices=false;return view}
+    func updateUIView(_ uiView:AVRoutePickerView,context:Context){}
+}
+struct TrackRow:View{
+    let track:MediaTrack
+    var context:[MediaTrack]?=nil
+    var onPlay:()->Void={}
+    @EnvironmentObject var library:MusicLibrary
+    @EnvironmentObject var player:MusicPlayer
+    @Environment(\.openURL) private var openURL
+    var body:some View{
+        Button {
+            if track.canPlay{player.play(track,in:context);onPlay()}
+            else if let url=track.externalURL{openURL(url)}
+        } label:{
+            HStack(spacing:12){
+                Artwork(track:track,side:54)
+                VStack(alignment:.leading,spacing:3){
+                    Text(track.title).font(.body.weight(.medium)).lineLimit(1).foregroundStyle(player.current?.id==track.id ? accent : .primary)
+                    Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if !track.canPlay && track.externalURL != nil {Image(systemName:"arrow.up.right.square").foregroundStyle(.secondary)}
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        .contextMenu{
+            Button(library.favorites.contains(track.id) ? "Quitar favorito":"Favorito",systemImage:"star"){library.toggleFavorite(track)}
+            if track.canPlay{
+                Button("Reproducir siguiente",systemImage:"text.insert"){player.enqueue(track,next:true)}
+                Button("Añadir a la cola",systemImage:"text.append"){player.enqueue(track)}
+            }
+            if let external=track.externalURL {Button("Abrir en YouTube Music",systemImage:"arrow.up.right.square"){openURL(external)}}
+        }
+    }
+}
+struct Rail:View{
+    let title:String
+    let tracks:[MediaTrack]
+    var side:CGFloat=156
+    @EnvironmentObject var player:MusicPlayer
+    @EnvironmentObject var library:MusicLibrary
+    @Environment(\.openURL) var openURL
+    var body:some View{
+        if !tracks.isEmpty{
+            VStack(alignment:.leading,spacing:12){
+                Text(title).font(.title2.bold()).padding(.horizontal,20)
+                ScrollView(.horizontal){
+                    LazyHStack(alignment:.top,spacing:16){
+                        ForEach(tracks){track in
+                            Button{
+                                if track.canPlay{player.play(track,in:tracks)}
+                                else if let url=track.externalURL{openURL(url)}
+                            }label:{
+                                VStack(alignment:.leading,spacing:6){
+                                    Artwork(track:track,side:side)
+                                    Text(track.title).font(.subheadline.weight(.medium)).lineLimit(2).foregroundStyle(.primary)
+                                    Text(track.artist).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                                }.frame(width:side,alignment:.leading)
+                            }.buttonStyle(.plain).contextMenu{
+                                Button("Favorito",systemImage:"star"){library.toggleFavorite(track)}
+                                if track.canPlay{Button("Reproducir siguiente",systemImage:"text.insert"){player.enqueue(track,next:true)}}
+                            }
+                        }
+                    }.padding(.horizontal,20)
+                }.scrollIndicators(.hidden)
+            }.padding(.vertical,8)
+        }
+    }
+}
+struct HomePage:View{
+    @EnvironmentObject var library:MusicLibrary
+    @EnvironmentObject var account:GoogleAccount
+    @State private var settings=false
+    var body:some View{
+        NavigationStack{
+            ScrollView{
+                VStack(alignment:.leading,spacing:18){
+                    if !library.accountName.isEmpty{Text("Hola, \(library.accountName)").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal,20)}
+                    if library.all.isEmpty{
+                        ContentUnavailableView("Tu música, a tu manera",systemImage:"music.note.list",description:Text("Conecta tu cuenta o importa tus archivos de audio.")).padding(.top,45)
+                        Button{settings=true}label:{Label("Configurar cuenta",systemImage:"person.crop.circle").font(.headline)}
+                            .buttonStyle(.borderedProminent).tint(accent).frame(maxWidth:.infinity)
+                    }
+                    Rail(title:"Selecciones para ti",tracks:library.mixed(),side:192)
+                    Rail(title:"Escuchado recientemente",tracks:library.recentTracks())
+                    Rail(title:"Tus favoritos",tracks:library.all.filter{library.favorites.contains($0.id)})
+                    ForEach(library.playlists.filter{!$0.tracks.isEmpty}.prefix(12)){list in Rail(title:list.name,tracks:Array(list.tracks.prefix(20)))}
+                    Rail(title:"Añadido recientemente",tracks:Array(library.local.prefix(20)))
+                }.padding(.bottom,18)
+            }.navigationTitle("Inicio")
+                .toolbar{ToolbarItem(placement:.topBarTrailing){Button{settings=true}label:{Image(systemName:"person.crop.circle").font(.title3)}}}
+                .sheet(isPresented:$settings){AccountPage()}
+                .refreshable{await account.restore()}
+        }
+    }
+}
+struct LibraryPage:View{
+    @EnvironmentObject var library:MusicLibrary
+    @EnvironmentObject var player:MusicPlayer
+    @EnvironmentObject var account:GoogleAccount
+    @State private var importer=false
+    @State private var addURL=false
+    @State private var urlTitle=""
+    @State private var urlArtist=""
+    @State private var urlText=""
+    var body:some View{
+        NavigationStack{
+            List{
+                Section{
+                    NavigationLink{TrackList(name:"Favoritos",tracks:library.all.filter{library.favorites.contains($0.id)})}label:{Label("Favoritos",systemImage:"star")}
+                    NavigationLink{TrackList(name:"Canciones",tracks:library.all)}label:{Label("Canciones",systemImage:"music.note")}
+                    NavigationLink{TrackList(name:"Historial",tracks:library.recentTracks())}label:{Label("Historial",systemImage:"clock")}
+                }
+                if !library.playlists.isEmpty{Section("Playlists de Google"){
+                    ForEach(library.playlists){list in NavigationLink{PlaylistPage(id:list.id)}label:{Label(list.name,systemImage:"music.note.list")}}
+                }}
+                Section("Archivos de audio"){
+                    ForEach(library.local){t in TrackRow(track:t,context:library.local)}
+                    Button("Importar audio",systemImage:"plus"){importer=true}
+                    Button("Añadir URL de audio autorizada",systemImage:"link"){addURL=true}
+                }
+            }.listStyle(.insetGrouped).navigationTitle("Biblioteca")
+                .sheet(isPresented:$addURL){NavigationStack{Form{
+                    TextField("Título",text:$urlTitle);TextField("Artista",text:$urlArtist)
+                    TextField("URL HTTPS",text:$urlText).keyboardType(.URL).autocapitalization(.none).autocorrectionDisabled()
+                    Text("Añade únicamente archivos o streams que estés autorizado a reproducir.").font(.footnote)
+                    Button("Guardar"){if let url=URL(string:urlText){library.addAuthorizedURL(title:urlTitle,artist:urlArtist,url:url);addURL=false;urlTitle="";urlArtist="";urlText=""}}
+                    .disabled(urlTitle.isEmpty || !urlText.hasPrefix("https://"))
+                }.navigationTitle("Fuente de audio").toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancelar"){addURL=false}}}}
+                .fileImporter(isPresented:$importer,allowedContentTypes:[.audio],allowsMultipleSelection:true){result in
+                    switch result {case .success(let urls):Task{for url in urls{await library.importAudio(url)}}
+                    case .failure(let error):library.error=error.localizedDescription}
+                }
+        }
+    }
+}
+struct TrackList:View{let name:String;let tracks:[MediaTrack];var body:some View{List(tracks){t in TrackRow(track:t,context:tracks)}.navigationTitle(name)}}
+struct PlaylistPage:View{
+    let id:String
+    @EnvironmentObject var library:MusicLibrary
+    @EnvironmentObject var account:GoogleAccount
+    var body:some View{
+        let list=library.playlists.first{$0.id==id}
+        List(list?.tracks ?? []){t in TrackRow(track:t,context:list?.tracks)}
+            .navigationTitle(list?.name ?? "Playlist")
+            .task(id:id){await account.loadPlaylist(id)}
+    }
+}
+struct SearchPage:View{
+    @EnvironmentObject var library:MusicLibrary
+    @State private var q=""
+    @State private var scope=0
+    @AppStorage("recentSearches") private var recent=""
+    let categories:[(String,Color)]=[("Pop",.purple),("Hip-hop",.blue),("Rock",.orange),("Latina",.pink),("R&B",.indigo),("Electrónica",.teal),("Clásica",.brown),("Relajación",.green)]
+    var body:some View{
+        NavigationStack{
+            ScrollView{
+                VStack(alignment:.leading,spacing:15){
+                    if q.isEmpty{
+                        if !recent.isEmpty{Text("Búsquedas recientes").font(.title2.bold());ForEach(recent.split(separator:"|").prefix(7).map(String.init),id:\.self){term in Button{q=term}label:{Label(term,systemImage:"clock").frame(maxWidth:.infinity,alignment:.leading)}}}
+                        Text("Explorar categorías").font(.title2.bold())
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:145),spacing:12)],spacing:12){
+                            ForEach(categories,id:\.0){item in Button{q=item.0}label:{ZStack(alignment:.bottomLeading){
+                                RoundedRectangle(cornerRadius:13).fill(item.1.gradient)
+                                Image(systemName:"music.note").font(.system(size:50,weight:.bold)).foregroundStyle(.white.opacity(0.19)).rotationEffect(.degrees(-15)).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topTrailing).padding(10)
+                                Text(item.0).font(.headline.bold()).foregroundStyle(.white).padding(13)
+                            }.frame(height:110)}.buttonStyle(.plain)}
+                        }
+                    }else{
+                        Picker("Buscar en",selection:$scope){Text("Todo").tag(0);Text("Archivos locales").tag(1)}.pickerStyle(.segmented)
+                        let found=library.search(q).filter{scope==0 || $0.canPlay}
+                        if found.isEmpty{ContentUnavailableView.search(text:q)}
+                        else{
+                            Text("Resultados principales").font(.title2.bold())
+                            ForEach(Array(found.prefix(5))){t in TrackRow(track:t,context:found);Divider()}
+                            if found.count>5{Text("Canciones").font(.title2.bold());ForEach(Array(found.dropFirst(5))){t in TrackRow(track:t,context:found);Divider()}}
+                        }
+                    }
+                }.padding(20)
+            }.navigationTitle("Buscar").searchable(text:$q,prompt:"Canciones, artistas, álbumes")
+            .onSubmit(of:.search){let term=q.trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:"|",with:"");if !term.isEmpty{recent=([term]+recent.split(separator:"|").map(String.init).filter{$0 != term}).prefix(8).joined(separator:"|")}}
+        }
+    }
+}
+struct AccountPage:View{
+    @EnvironmentObject var library:MusicLibrary
+    @EnvironmentObject var account:GoogleAccount
+    @Environment(\.dismiss) var dismiss
+    var body:some View{NavigationStack{
+        Form{
+            Section("Cuenta"){
+                if account.connected {Text(library.accountName.isEmpty ? "Cuenta conectada":library.accountName);Button("Actualizar biblioteca"){Task{await account.restore()}};Button("Cerrar sesión",role:.destructive){account.logout()}}
+                else{Button("Iniciar sesión con Google"){account.signIn()}}
+                if account.loading{ProgressView("Sincronizando…")}
+                if let err=account.error{Text(err).font(.footnote).foregroundStyle(.secondary)}
+            }
+            Section("Fuentes de música"){Text("La cuenta oficial de Google sincroniza la biblioteca. Para reproducción nativa importa archivos o utiliza una fuente autorizada compatible con AVPlayer. Los títulos externos se abren en YouTube Music.").font(.footnote)}
+        }.navigationTitle("Cuenta").toolbar{ToolbarItem(placement:.confirmationAction){Button("Listo"){dismiss()}}}
+    }}
+}
+struct MiniPlayer:View{
+    @EnvironmentObject var player:MusicPlayer
+    let open:()->Void
+    var compact=false
+    var body:some View{
+        if let track=player.current{
+            HStack(spacing:10){
+                Button(action:open){HStack(spacing:9){Artwork(track:track,side:42);VStack(alignment:.leading,spacing:2){Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1);if !compact{Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)}};Spacer(minLength:0)}}.buttonStyle(.plain)
+                Button{player.toggle()}label:{Image(systemName:player.playing ? "pause.fill":"play.fill").font(.title3.weight(.semibold)).frame(width:32,height:36)}.buttonStyle(.plain).accessibilityLabel(player.playing ? "Pausa":"Reproducir")
+                if !compact{Button{player.next()}label:{Image(systemName:"forward.fill").font(.title3.weight(.semibold)).frame(width:34,height:36)}.buttonStyle(.plain).accessibilityLabel("Siguiente")}
+            }.padding(.horizontal,12).padding(.vertical,3).foregroundStyle(.primary)
+        }
+    }
+}
+@available(iOS 26.0,*)struct NativeAccessory:View{
+    @Environment(\.tabViewBottomAccessoryPlacement) var placement
+    let open:()->Void
+    var body:some View{MiniPlayer(open:open,compact:placement == .inline)}
+}
+struct RootView:View{
+    enum Page:Hashable{case home,new,library,search}
+    @EnvironmentObject var library:MusicLibrary
+    @EnvironmentObject var player:MusicPlayer
+    @EnvironmentObject var account:GoogleAccount
+    @State private var selection=Page.home
+    @State private var nowPlaying=false
+    var body:some View{
+        Group{
+            if #available(iOS 26.0,*){modern}
+            else{legacy}
+        }.tint(accent).sheet(isPresented:$nowPlaying){NowPlayingPage().presentationDetents([.large]).presentationDragIndicator(.visible)}
+        .task{await account.restore()}
+        .alert("Daiki Music",isPresented:Binding(get:{player.error != nil || library.error != nil},set:{if !$0{player.error=nil;library.error=nil}})){Button("Aceptar"){player.error=nil;library.error=nil}}message:{Text(player.error ?? library.error ?? "")}
+    }
+    @available(iOS 26.0,*)private var modern:some View{
+        TabView(selection:$selection){
+            Tab("Inicio",systemImage:"house",value:Page.home){HomePage()}
+            Tab("Novedades",systemImage:"square.grid.2x2",value:Page.new){NavigationStack{ScrollView{Rail(title:"Descubre tu música",tracks:library.mixed(),side:190)}.navigationTitle("Novedades")}}
+            Tab("Biblioteca",systemImage:"music.note.house",value:Page.library){LibraryPage()}
+            Tab(value:Page.search,role:.search){SearchPage()}
+        }.tabBarMinimizeBehavior(.onScrollDown)
+            .tabViewBottomAccessory{if player.current != nil{NativeAccessory(open:{nowPlaying=true})}}
+    }
+    private var legacy:some View{
+        TabView(selection:$selection){
+            HomePage().tabItem{Label("Inicio",systemImage:"house")}.tag(Page.home)
+            LibraryPage().tabItem{Label("Biblioteca",systemImage:"music.note.house")}.tag(Page.library)
+            SearchPage().tabItem{Label("Buscar",systemImage:"magnifyingglass")}.tag(Page.search)
+        }.safeAreaInset(edge:.bottom,spacing:0){if player.current != nil{MiniPlayer(open:{nowPlaying=true}).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal,10)}}
+    }
+}
+struct NowPlayingPage:View{
+    @EnvironmentObject var library:MusicLibrary
+    @EnvironmentObject var player:MusicPlayer
+    @Environment(\.dismiss) var dismiss
+    @State private var mode=0
+    @State private var value=0.0
+    @State private var dragging=false
+    @State private var importLyrics=false
+    @State private var bg=Color(red:0.18,green:0.10,blue:0.16)
+    var body:some View {
+        GeometryReader{geo in
+            ZStack{
+                TimelineView(.animation(minimumInterval:1/60)){ctx in
+                    let t=ctx.date.timeIntervalSinceReferenceDate
+                    LinearGradient(colors:[bg.opacity(0.92),Color.black,accent.opacity(0.26)],startPoint:UnitPoint(x:0.45+0.35*sin(t*0.2),y:0),endPoint:.bottomTrailing)
+                }.ignoresSafeArea()
+                if let track=player.current{
+                    VStack(spacing:16){
+                        HStack{Button{dismiss()}label:{Image(systemName:"chevron.down").font(.headline)};Spacer();Text("Daiki Music").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.7));Spacer();Menu{Button("Añadir a favoritos",systemImage:"star"){library.toggleFavorite(track)};Button("Importar letras LRC",systemImage:"text.badge.plus"){importLyrics=true}}label:{Image(systemName:"ellipsis.circle").font(.title2)}}.padding(.top,12)
+                        if mode==0{Artwork(track:track,side:min(geo.size.width-50,geo.size.height*0.48)).shadow(color:.black.opacity(0.4),radius:20,y:12).frame(maxHeight:.infinity)}
+                        else if mode==1{LyricsView(track:track)}
+                        else{queuePanel}
+                        HStack(alignment:.center){
+                            if mode != 0{Artwork(track:track,side:56)}
+                            VStack(alignment:.leading){Text(track.title).font(.title2.bold()).lineLimit(1);Text(track.artist).font(.headline).foregroundStyle(.white.opacity(0.6)).lineLimit(1)}
+                            Spacer()
+                            Button{library.toggleFavorite(track)}label:{Image(systemName:library.favorites.contains(track.id) ? "star.fill":"star").font(.title2)}
+                        }
+                        VStack(spacing:0){
+                            Slider(value:$value,in:0...max(player.duration,1),onEditingChanged:{editing in
+                                dragging=editing;if editing{player.beginScrub()}else{player.seek(value)}
+                            }).tint(.white).onChange(of:value){_,new in if dragging{player.scrubPreview(new)}}
+                            HStack{Text(format(value));Spacer();Text("-"+format(max(0,player.duration-value)))}.font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.65))
+                        }.onChange(of:player.elapsed){_,new in if !dragging{value=new}}.onAppear{value=player.elapsed}
+                        HStack(spacing:edgeSpacing(geo.size.width)){
+                            Button{player.rewindOrPrevious()}label:{Image(systemName:"backward.fill").font(.system(size:32,weight:.semibold))}
+                            Button{player.toggle()}label:{Image(systemName:player.playing ? "pause.fill":"play.fill").font(.system(size:52,weight:.semibold)).frame(width:72)}
+                            Button{player.next()}label:{Image(systemName:"forward.fill").font(.system(size:32,weight:.semibold))}
+                        }.frame(maxWidth:.infinity)
+                        HStack{
+                            Button{withAnimation(.easeInOut(duration:0.22)){mode = mode==1 ? 0:1}}label:{Image(systemName:"quote.bubble").font(.title2)}.foregroundStyle(mode==1 ? accent : .white)
+                            Spacer();AirPlayButton().frame(width:36,height:36);Spacer()
+                            Button{withAnimation(.easeInOut(duration:0.22)){mode=mode==2 ? 0:2}}label:{Image(systemName:"list.bullet").font(.title2)}.foregroundStyle(mode==2 ? accent:.white)
+                        }.padding(.bottom,10)
+                    }.padding(.horizontal,24).foregroundStyle(.white)
+                    .fileImporter(isPresented:$importLyrics,allowedContentTypes:[UTType(filenameExtension:"lrc") ?? .plainText]){result in if case .success(let url)=result{library.importLyrics(url,for:track)}}
+                    .onChange(of:player.currentArtwork){_,image in if let image{bg=averageColor(image)}}
+                }
+            }.gesture(DragGesture(minimumDistance:25).onEnded{v in if v.startLocation.y<80&&v.translation.height>100{dismiss()}})
+        }
+    }
+    private var queuePanel:some View{
+        VStack(alignment:.leading){
+            HStack{Text("A continuación").font(.title2.bold());Spacer();Button{player.toggleShuffle()}label:{Image(systemName:"shuffle").foregroundStyle(player.shuffle ? accent:.white)};Button{player.repeatMode=(player.repeatMode+1)%3}label:{Image(systemName:player.repeatMode==1 ? "repeat.1":"repeat").foregroundStyle(player.repeatMode==0 ? .white:accent)};Button{player.autoplay.toggle()}label:{Image(systemName:"infinity").foregroundStyle(player.autoplay ? accent:.white)}}
+            List{ForEach(Array(player.queue.enumerated()),id:\.offset){i,t in Button{player.jump(i)}label:{HStack{Artwork(track:t,side:44);Text(t.title).lineLimit(1);Spacer();if i==player.index{Image(systemName:"speaker.wave.2.fill")}}.foregroundStyle(.white)}.listRowBackground(Color.clear)}.onMove(perform:player.moveQueue).onDelete(perform:player.removeQueue)}
+            .scrollContentBackground(.hidden).listStyle(.plain).environment(\.editMode,.constant(.active))
+        }.frame(maxHeight:.infinity)
+    }
+    private func edgeSpacing(_ w:CGFloat)->CGFloat{min(52,max(16,w*0.08))}
+    private func format(_ d:Double)->String{let s=Int(max(0,d.isFinite ? d:0));return String(format:"%d:%02d",s/60,s%60)}
+    private func averageColor(_ image:UIImage)->Color{
+        guard let ci=CIImage(image:image),let f=CIFilter(name:"CIAreaAverage",parameters:[kCIInputImageKey:ci,kCIInputExtentKey:CIVector(cgRect:ci.extent)]),let result=f.outputImage else{return .black}
+        var pixel=[UInt8](repeating:0,count:4);CIContext(options:[.workingColorSpace:NSNull()]).render(result,toBitmap:&pixel,rowBytes:4,bounds:CGRect(x:0,y:0,width:1,height:1),format:.RGBA8,colorSpace:nil)
+        return Color(red:Double(pixel[0])/255,green:Double(pixel[1])/255,blue:Double(pixel[2])/255)
+    }
+}
+struct LyricsView:View{
+    let track:MediaTrack
+    @EnvironmentObject var library:MusicLibrary
+    @EnvironmentObject var player:MusicPlayer
+    var body:some View{
+        let cues=library.lyrics[track.id] ?? []
+        let active=TimedLyrics.active(cues,player.elapsed)
+        if cues.isEmpty{ContentUnavailableView("Letras no disponibles",systemImage:"quote.bubble",description:Text("Puedes importar un LRC sincronizado desde el menú de la canción.")).foregroundStyle(.white).frame(maxHeight:.infinity)}
+        else{
+            ScrollViewReader{proxy in
+                ScrollView{
+                    LazyVStack(alignment:.leading,spacing:25){
+                        ForEach(Array(cues.enumerated()),id:\.element.id){i,cue in
+                            Button{player.seek(cue.start)}label:{
+                                Group{
+                                    if i==active,!cue.words.isEmpty{Text(cue.words.reduce(into:AttributedString()){result,w in var text=AttributedString(w.text);text.foregroundColor=w.start<=player.elapsed ? .white:.white.opacity(0.35);result.append(text)})}
+                                    else{Text(cue.text).foregroundStyle(i==active ? .white : .white.opacity(0.36))}
+                                }.font(.system(size:33,weight:.bold)).frame(maxWidth:.infinity,alignment:.leading).multilineTextAlignment(.leading)
+                            }.buttonStyle(.plain).id(i)
+                        }
+                    }.padding(.vertical,geoSpacer)
+                }.scrollIndicators(.hidden).onChange(of:active){_,i in if let i{withAnimation(.easeInOut(duration:0.35)){proxy.scrollTo(i,anchor:.center)}}}
+            }
+        }
+    }
+    private var geoSpacer:CGFloat{40}
+}
+@main struct DaikiMusicApp:App{
+    @StateObject private var library:MusicLibrary
+    @StateObject private var player:MusicPlayer
+    @StateObject private var account:GoogleAccount
+    init(){let l=MusicLibrary();_library=StateObject(wrappedValue:l);_player=StateObject(wrappedValue:MusicPlayer(library:l));_account=StateObject(wrappedValue:GoogleAccount(library:l))}
+    var body:some Scene{WindowGroup{RootView().environmentObject(library).environmentObject(player).environmentObject(account)}}
+}
