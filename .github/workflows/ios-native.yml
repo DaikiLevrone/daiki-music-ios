@@ -1,11 +1,16 @@
 name: Daiki Music native iOS IPA
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
 permissions:
   contents: read
 jobs:
   ios:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     defaults:
       run:
