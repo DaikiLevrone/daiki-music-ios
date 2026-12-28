@@ -154,7 +154,7 @@ struct LibraryPage:View{
                     Text("Añade únicamente archivos o streams que estés autorizado a reproducir.").font(.footnote)
                     Button("Guardar"){if let url=URL(string:urlText){library.addAuthorizedURL(title:urlTitle,artist:urlArtist,url:url);addURL=false;urlTitle="";urlArtist="";urlText=""}}
                     .disabled(urlTitle.isEmpty || !urlText.hasPrefix("https://"))
-                }.navigationTitle("Fuente de audio").toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancelar"){addURL=false}}}}
+                }.navigationTitle("Fuente de audio").toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancelar"){addURL=false}}}}}
                 .fileImporter(isPresented:$importer,allowedContentTypes:[.audio],allowsMultipleSelection:true){result in
                     switch result {case .success(let urls):Task{for url in urls{await library.importAudio(url)}}
                     case .failure(let error):library.error=error.localizedDescription}
