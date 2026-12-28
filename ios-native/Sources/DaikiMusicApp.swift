@@ -188,19 +188,76 @@ struct FeedPage:View {
     let title:String
     let keywords:[String]
     @EnvironmentObject var library:MusicLibrary
+    @State private var settings=false
     var body:some View {
         NavigationStack { ScrollView {
             let shelves=library.originalHome.filter { shelf in keywords.contains { shelf.title.localizedCaseInsensitiveContains($0) } }
             if shelves.isEmpty { ContentUnavailableView("Sin secciones disponibles",systemImage:"music.note.list",description:Text("Se muestran únicamente las secciones existentes del feed original.")) }
             else { ForEach(shelves){shelf in Rail(title:shelf.title,tracks:shelf.tracks,side:190)} }
-        }.navigationTitle(title) }
+        }.navigationTitle(title).navigationBarTitleDisplayMode(.large)
+            .toolbar{ToolbarItem(placement:.topBarTrailing){Button{settings=true}label:{Image(systemName:"person.crop.circle").font(.title3)}}}
+            .sheet(isPresented:$settings){AccountPage()}
+        }
+    }
+}
+struct ArtistReferencePage:View{
+    let name:String
+    let tracks:[MediaTrack]
+    @EnvironmentObject var player:MusicPlayer
+    @Environment(\.openURL) var openURL
+    var body:some View{
+        GeometryReader{geo in
+            ScrollView{
+                VStack(alignment:.leading,spacing:20){
+                    ZStack(alignment:.bottom){
+                        if let art=tracks.first{
+                            Artwork(track:art,side:geo.size.width,height:min(380,geo.size.width*0.84),rounded:false)
+                                .mask(LinearGradient(colors:[.black,.black,.clear],startPoint:.top,endPoint:.bottom))
+                        }
+                        VStack(spacing:12){
+                            Text(name).font(.largeTitle.bold()).multilineTextAlignment(.center)
+                            Button{
+                                if let item=tracks.first(where:{$0.canPlay}){player.play(item,in:tracks.filter{$0.canPlay})}
+                                else if let url=tracks.first?.externalURL{openURL(url)}
+                            }label:{
+                                Image(systemName:"play.fill").font(.system(size:25,weight:.semibold)).frame(width:60,height:60).foregroundStyle(.black).background(.white,in:Circle())
+                            }.buttonStyle(.plain).accessibilityLabel("Reproducir artista")
+                        }.foregroundStyle(.white).padding(.bottom,18).padding(.horizontal,18)
+                    }.background(Color.black.opacity(0.84))
+                    VStack(alignment:.leading,spacing:10){
+                        Text("Canciones principales").font(.title2.bold())
+                        ForEach(Array(tracks.prefix(12))){t in TrackRow(track:t,context:tracks);Divider()}
+                    }.padding(.horizontal,20)
+                    let collections=Dictionary(grouping:tracks.filter{!$0.album.isEmpty},by:{$0.album})
+                    if !collections.isEmpty{
+                        VStack(alignment:.leading,spacing:10){
+                            Text("Álbumes").font(.title2.bold()).padding(.horizontal,20)
+                            ScrollView(.horizontal){
+                                LazyHStack(alignment:.top,spacing:12){
+                                    ForEach(collections.keys.sorted(),id:\.self){album in
+                                        if let items=collections[album],let first=items.first{
+                                            NavigationLink{TrackList(name:album,tracks:items)}label:{
+                                                VStack(alignment:.leading,spacing:6){Artwork(track:first,side:155);Text(album).font(.subheadline.weight(.medium)).lineLimit(1);Text(name).font(.caption).foregroundStyle(.secondary)}.frame(width:155,alignment:.leading)
+                                            }.buttonStyle(.plain)
+                                        }
+                                    }
+                                }.padding(.horizontal,20)
+                            }.scrollIndicators(.hidden)
+                        }
+                    }
+                }.padding(.bottom,25)
+            }.scrollIndicators(.hidden)
+        }.navigationTitle(name).navigationBarTitleDisplayMode(.inline)
     }
 }
 struct GroupedLibraryPage:View {
     let title:String
     let groups:[String:[MediaTrack]]
     var body:some View {
-        List(groups.keys.sorted(),id:\.self){key in NavigationLink { TrackList(name:key,tracks:groups[key] ?? []) } label:{Label(key,systemImage:"music.note.list")} }.navigationTitle(title)
+        List(groups.keys.sorted(),id:\.self){key in NavigationLink {
+            if title=="Artistas"{ArtistReferencePage(name:key,tracks:groups[key] ?? [])}
+            else{TrackList(name:key,tracks:groups[key] ?? [])}
+        } label:{Label(key,systemImage:"music.note.list")} }.listStyle(.plain).navigationTitle(title)
     }
 }
 struct LibraryPage:View{
@@ -213,6 +270,11 @@ struct LibraryPage:View{
     @State private var urlTitle=""
     @State private var urlArtist=""
     @State private var urlText=""
+    @State private var editingSections=false
+    @AppStorage("libraryHiddenSections") private var hiddenSections=""
+    private var hidden:Set<String>{Set(hiddenSections.split(separator:"|").map(String.init))}
+    private func toggleSection(_ key:String){var h=hidden;if h.contains(key){h.remove(key)}else{h.insert(key)};hiddenSections=h.sorted().joined(separator:"|")}
+    private func visible(_ key:String)->Bool{!hidden.contains(key)}
     var body:some View{
         NavigationStack{
             List{
@@ -229,13 +291,13 @@ struct LibraryPage:View{
                     }
                 }
                 Section{
-                    NavigationLink{List(library.playlists){list in NavigationLink{PlaylistPage(id:list.id)}label:{Label(list.name,systemImage:"music.note.list")}}.navigationTitle("Playlists")}label:{Label("Playlists",systemImage:"music.note.list")}
-                    NavigationLink{GroupedLibraryPage(title:"Artistas",groups:Dictionary(grouping:library.all,by:{$0.artist}))}label:{Label("Artistas",systemImage:"music.mic")}
-                    NavigationLink{GroupedLibraryPage(title:"Álbumes",groups:Dictionary(grouping:library.all.filter{!$0.album.isEmpty},by:{$0.album}))}label:{Label("Álbumes",systemImage:"square.stack")}
-                    NavigationLink{TrackList(name:"Descargas",tracks:library.local.filter{$0.source == .file})}label:{Label("Descargas",systemImage:"arrow.down.circle")}
-                    NavigationLink{TrackList(name:"Favoritos",tracks:library.all.filter{library.favorites.contains($0.id)})}label:{Label("Favoritos",systemImage:"star")}
-                    NavigationLink{TrackList(name:"Canciones",tracks:library.all)}label:{Label("Canciones",systemImage:"music.note")}
-                    NavigationLink{TrackList(name:"Historial",tracks:library.recentTracks())}label:{Label("Historial",systemImage:"clock")}
+                    if visible("playlists"){NavigationLink{List(library.playlists){list in NavigationLink{PlaylistPage(id:list.id)}label:{Label(list.name,systemImage:"music.note.list")}}.navigationTitle("Playlists")}label:{Label("Playlists",systemImage:"music.note.list")}}
+                    if visible("artists"){NavigationLink{GroupedLibraryPage(title:"Artistas",groups:Dictionary(grouping:library.all,by:{$0.artist}))}label:{Label("Artistas",systemImage:"music.mic")}}
+                    if visible("albums"){NavigationLink{GroupedLibraryPage(title:"Álbumes",groups:Dictionary(grouping:library.all.filter{!$0.album.isEmpty},by:{$0.album}))}label:{Label("Álbumes",systemImage:"square.stack")}}
+                    if visible("downloads"){NavigationLink{TrackList(name:"Descargas",tracks:library.local.filter{$0.source == .file})}label:{Label("Descargas",systemImage:"arrow.down.circle")}}
+                    if visible("favorites"){NavigationLink{TrackList(name:"Favoritos",tracks:library.all.filter{library.favorites.contains($0.id)})}label:{Label("Favoritos",systemImage:"star")}}
+                    if visible("songs"){NavigationLink{TrackList(name:"Canciones",tracks:library.all)}label:{Label("Canciones",systemImage:"music.note")}}
+                    if visible("history"){NavigationLink{TrackList(name:"Historial",tracks:library.recentTracks())}label:{Label("Historial",systemImage:"clock")}}
                 }
                 if !library.playlists.isEmpty{Section("Playlists de Google"){
                     ForEach(library.playlists){list in NavigationLink{PlaylistPage(id:list.id)}label:{Label(list.name,systemImage:"music.note.list")}}
@@ -246,8 +308,24 @@ struct LibraryPage:View{
                     Button("Añadir URL de audio autorizada",systemImage:"link"){addURL=true}
                 }
             }.listStyle(.plain).navigationTitle("Biblioteca").navigationBarTitleDisplayMode(.large)
-                .toolbar{ToolbarItem(placement:.topBarTrailing){Button{settings=true}label:{Image(systemName:"person.crop.circle").font(.title3)}}}
+                .toolbar{
+                    ToolbarItemGroup(placement:.topBarTrailing){
+                        Menu {
+                            Button("Importar audio",systemImage:"plus"){importer=true}
+                            Button("Añadir URL autorizada",systemImage:"link"){addURL=true}
+                        }label:{Image(systemName:"music.note.list").font(.body)}
+                        Menu {
+                            Button("Editar secciones",systemImage:"line.3.horizontal.decrease"){editingSections=true}
+                        }label:{Image(systemName:"ellipsis").font(.body)}
+                        Button{settings=true}label:{Image(systemName:"person.crop.circle").font(.title3)}
+                    }
+                }
                 .sheet(isPresented:$settings){AccountPage()}
+                .sheet(isPresented:$editingSections){NavigationStack{List{
+                    ForEach([("playlists","Playlists"),("artists","Artistas"),("albums","Álbumes"),("songs","Canciones"),("downloads","Descargas"),("favorites","Favoritos"),("history","Historial")],id:\.0){item in
+                        Button{toggleSection(item.0)}label:{HStack{Image(systemName:visible(item.0) ? "checkmark.circle.fill":"circle").foregroundStyle(visible(item.0) ? accent:.secondary);Text(item.1).foregroundStyle(.primary);Spacer()}}
+                    }
+                }.listStyle(.plain).navigationTitle("Editar secciones").toolbar{ToolbarItem(placement:.confirmationAction){Button("Listo"){editingSections=false}}}}}
                 .sheet(isPresented:$addURL){NavigationStack{Form{
                     TextField("Título",text:$urlTitle);TextField("Artista",text:$urlArtist)
                     TextField("URL HTTPS",text:$urlText).keyboardType(.URL).autocapitalization(.none).autocorrectionDisabled()
@@ -305,6 +383,12 @@ struct SearchPage:View{
                         if found.isEmpty{ContentUnavailableView.search(text:q)}
                         else{
                             Text("Resultados principales").font(.title2.bold())
+                            if let artist=found.first?.artist,!artist.isEmpty,artist.localizedCaseInsensitiveContains(q){
+                                let artistTracks=library.all.filter{$0.artist==artist}
+                                NavigationLink{ArtistReferencePage(name:artist,tracks:artistTracks.isEmpty ? found:artistTracks)}label:{
+                                    HStack(spacing:12){Artwork(track:found[0],side:58).clipShape(Circle());VStack(alignment:.leading){Text(artist).font(.headline);Text("Artista").font(.subheadline).foregroundStyle(.secondary)};Spacer();Image(systemName:"chevron.right").foregroundStyle(.secondary)}
+                                }.buttonStyle(.plain)
+                            }
                             ForEach(Array(found.prefix(5))){t in TrackRow(track:t,context:found);Divider()}
                             if found.count>5{Text("Canciones").font(.title2.bold());ForEach(Array(found.dropFirst(5))){t in TrackRow(track:t,context:found);Divider()}}
                         }
@@ -390,8 +474,8 @@ struct RootView:View{
             Tab("Novedades",systemImage:"square.grid.2x2",value:Page.new){FeedPage(title:"Novedades",keywords:["novedad","new","release","lanzamiento"])}
             Tab("Radio",systemImage:"dot.radiowaves.left.and.right",value:Page.radio){FeedPage(title:"Radio",keywords:["radio","station","emisora"])}
             Tab("Biblioteca",systemImage:"music.note.list",value:Page.library){LibraryPage()}
-            Tab("Buscar",systemImage:"magnifyingglass",value:Page.search){SearchPage()}
-        }
+            Tab(value:Page.search,role:.search){SearchPage()}
+        }.tabBarMinimizeBehavior(.onScrollDown)
             .tabViewBottomAccessory{if player.current != nil{NativeAccessory(open:{nowPlaying=true})}}
     }
     private var legacy:some View{
@@ -413,15 +497,16 @@ struct NowPlayingPage:View{
     @State private var dragging=false
     @State private var importLyrics=false
     @State private var bg=Color(red:0.18,green:0.10,blue:0.16)
+    @AppStorage("playerFullBleedArtwork") private var fullBleed=false
     var body:some View {
         GeometryReader{geo in
             ZStack{
                 TimelineView(.animation(minimumInterval:1/60)){ctx in
                     let t=ctx.date.timeIntervalSinceReferenceDate
-                    LinearGradient(colors:[bg.opacity(0.92),Color.black,accent.opacity(0.26)],startPoint:UnitPoint(x:0.45+0.35*sin(t*0.2),y:0),endPoint:.bottomTrailing)
+                    LinearGradient(colors:[bg.opacity(0.94),bg.opacity(0.50),Color.black.opacity(0.88)],startPoint:UnitPoint(x:0.45+0.35*sin(t*0.2),y:0),endPoint:.bottomTrailing)
                 }.ignoresSafeArea()
                 if let track=player.current{
-                    if mode==0{
+                    if mode==0 && fullBleed{
                         Artwork(track:track,side:geo.size.width,height:geo.size.height*0.62,rounded:false)
                             .mask(LinearGradient(stops:[.init(color:.black,location:0),.init(color:.black,location:0.62),.init(color:.clear,location:1)],startPoint:.top,endPoint:.bottom))
                             .frame(maxHeight:.infinity,alignment:.top).ignoresSafeArea(edges:.top)
@@ -429,23 +514,43 @@ struct NowPlayingPage:View{
                     }
                     VStack(spacing: min(19,max(10,geo.size.height*0.024))){
                         HStack{Button{dismiss()}label:{Image(systemName:"chevron.down").font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.58))};Spacer()}.padding(.top,6)
-                        if mode==0{Spacer(minLength:0).frame(maxHeight:.infinity)}
-                        else if mode==1{LyricsView(track:track)}
-                        else{queuePanel}
+                        if mode==0{
+                            if fullBleed{Spacer(minLength:0).frame(maxHeight:.infinity)}
+                            else{Artwork(track:track,side:min(geo.size.width-2*min(48,max(24,geo.size.width*0.075)),geo.size.height*0.47)).shadow(color:.black.opacity(0.28),radius:13,y:9).frame(maxHeight:.infinity)}
+                        }
                         HStack(alignment:.center){
-                            if mode != 0{Artwork(track:track,side:56)}
+                            if mode != 0{Artwork(track:track,side:52)}
                             VStack(alignment:.leading){Text(track.title).font(.title3.bold()).lineLimit(1);Text(track.artist).font(.body).foregroundStyle(.white.opacity(0.6)).lineLimit(1)}
                             Spacer()
                             Button{library.toggleFavorite(track)}label:{Image(systemName:library.favorites.contains(track.id) ? "star.fill":"star").font(.title2)}
                             Menu{
                                 Button("Favorito",systemImage:"star"){library.toggleFavorite(track)}
+                                Button(fullBleed ? "Portada cuadrada":"Portada a pantalla completa",systemImage:"rectangle.expand.vertical"){fullBleed.toggle()}
                                 Button("Importar letras LRC",systemImage:"text.badge.plus"){importLyrics=true}
                             }label:{Image(systemName:"ellipsis").font(.title2.weight(.semibold)).frame(width:37,height:40)}
                         }
-                        VStack(spacing:0){
-                            Slider(value:$value,in:0...max(player.duration,1),onEditingChanged:{editing in
-                                dragging=editing;if editing{player.beginScrub()}else{player.seek(value)}
-                            }).tint(.white).onChange(of:value){_,new in if dragging{player.scrubPreview(new)}}
+                        if mode==1{LyricsView(track:track)}
+                        else if mode==2{queuePanel}
+                        VStack(spacing:4){
+                            GeometryReader{g in
+                                let fraction=min(1,max(0,value/max(player.duration,1)))
+                                ZStack(alignment:.leading){
+                                    Capsule().fill(.white.opacity(0.27)).frame(height:dragging ? 9:5)
+                                    Capsule().fill(.white.opacity(0.90)).frame(width:g.size.width*fraction,height:dragging ? 9:5)
+                                }.frame(maxHeight:.infinity).contentShape(Rectangle())
+                                .gesture(DragGesture(minimumDistance:0).onChanged{v in
+                                    if !dragging{dragging=true;player.beginScrub()}
+                                    value=Double(min(1,max(0,v.location.x/max(g.size.width,1))))*max(player.duration,1)
+                                    player.scrubPreview(value)
+                                }.onEnded{_ in dragging=false;player.seek(value)})
+                            }.frame(height:22)
+                            .accessibilityLabel("Posición de reproducción")
+                            .accessibilityValue(format(value))
+                            .accessibilityAdjustableAction{direction in
+                                if direction == .increment{value=min(player.duration,value+10)}
+                                else if direction == .decrement{value=max(0,value-10)}
+                                player.seek(value)
+                            }
                             HStack{Text(format(value));Spacer();Text("-"+format(max(0,player.duration-value)))}.font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.65))
                         }.onChange(of:player.elapsed){_,new in if !dragging{value=new}}.onAppear{value=player.elapsed}
                         HStack(spacing:edgeSpacing(geo.size.width)){
@@ -473,7 +578,9 @@ struct NowPlayingPage:View{
     private var queuePanel:some View{
         VStack(alignment:.leading){
             HStack{Text("A continuación").font(.title2.bold());Spacer();Button{player.toggleShuffle()}label:{Image(systemName:"shuffle").foregroundStyle(player.shuffle ? accent:.white)};Button{player.repeatMode=(player.repeatMode+1)%3}label:{Image(systemName:player.repeatMode==1 ? "repeat.1":"repeat").foregroundStyle(player.repeatMode==0 ? .white:accent)};Button{player.autoplay.toggle()}label:{Image(systemName:"infinity").foregroundStyle(player.autoplay ? accent:.white)}}
-            List{ForEach(Array(player.queue.enumerated()),id:\.offset){i,t in Button{player.jump(i)}label:{HStack{Artwork(track:t,side:44);Text(t.title).lineLimit(1);Spacer();if i==player.index{Image(systemName:"speaker.wave.2.fill")}}.foregroundStyle(.white)}.listRowBackground(Color.clear)}.onMove(perform:player.moveQueue).onDelete(perform:player.removeQueue)}
+            List{ForEach(Array(player.queue.enumerated()),id:\.offset){i,t in Button{player.jump(i)}label:{HStack{Artwork(track:t,side:44);Text(t.title).lineLimit(1);Spacer();if i==player.index{Image(systemName:"speaker.wave.2.fill")}}.foregroundStyle(.white)}.listRowBackground(Color.clear)
+                .swipeActions(edge:.trailing){Button(role:.destructive){player.removeQueue(IndexSet(integer:i))}label:{Image(systemName:"trash")}}
+            }.onMove(perform:player.moveQueue)}
             .scrollContentBackground(.hidden).listStyle(.plain).environment(\.editMode,.constant(.active))
         }.frame(maxHeight:.infinity)
     }
