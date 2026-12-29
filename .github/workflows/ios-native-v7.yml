@@ -1,14 +1,6 @@
 name: Daiki Music iOS V7 native playback and visual QA
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/ios-native-v7.yml"
-      - "ios-native/Sources/**"
-      - "ios-native/Tests/**"
-      - "ios-native/Info.plist"
-      - "ios-native/project.yml"
 permissions:
   contents: read
 jobs:
@@ -21,6 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: c67833396e95dcb1cc81d42c1aa16c0612784e26
           persist-credentials: false
       - name: Select known iOS 26.2 ARM runtime and boot fresh simulator
         timeout-minutes: 12

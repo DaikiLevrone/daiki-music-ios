@@ -165,7 +165,15 @@ enum MusicMath {
     }
     func resolvedTrack(_ track: MediaTrack) -> MediaTrack? {
         if let saved = local.first(where: { $0.id == track.id && $0.canPlay }), audioURL(saved) != nil { return saved }
-        return track.canPlay && audioURL(track) != nil ? track : nil
+        if track.canPlay && audioURL(track) != nil { return track }
+        let key: (MediaTrack)->String = { item in
+            (item.title+"|"+item.artist).folding(options:[.diacriticInsensitive,.caseInsensitive],locale:.current).trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+        let matches=local.filter{$0.canPlay && audioURL($0) != nil && key($0)==key(track)}
+        guard matches.count==1,let match=matches.first else{return nil}
+        var linked=track;linked.source=match.source;linked.fileName=match.fileName;linked.streamURL=match.streamURL
+        linked.artworkFile=match.artworkFile;linked.duration=match.duration ?? track.duration
+        return linked
     }
     static func isDirectAudioURL(_ url:URL) -> Bool {
         guard url.scheme?.lowercased() == "https", let host=url.host?.lowercased(), !host.isEmpty,
