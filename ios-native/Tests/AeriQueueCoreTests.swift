@@ -43,7 +43,7 @@ final class AeriQueueCoreTests:XCTestCase {
         let format=try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate:24000,channels:1))
         let buffer=try XCTUnwrap(AVAudioPCMBuffer(pcmFormat:format,frameCapacity:192000))
         buffer.frameLength=192000
-        buffer.floatChannelData?[0].initialize(repeating:0,count:Int(buffer.frameLength))
+        for i in 0..<Int(buffer.frameLength){buffer.floatChannelData?[0][i]=Float(sin(2.0 * Double.pi * 440.0 * Double(i) / 24000.0) * 0.05)}
         do {let f=try AVAudioFile(forWriting:input,settings:format.settings);try f.write(from:buffer)}
         let library=MusicLibrary(folder:dir)
         await library.importAudio(input)
@@ -54,6 +54,18 @@ final class AeriQueueCoreTests:XCTestCase {
         for _ in 0..<30 where player.elapsed<0.2 {try await Task.sleep(nanoseconds:100_000_000)}
         XCTAssertEqual(player.current?.id,track.id)
         XCTAssertGreaterThan(player.elapsed,0.1,"AVPlayer clock must progress for authorized local PCM")
+        XCTAssertEqual(AeriNative.abi,11)
+        player.seek(3.0)
+        try await Task.sleep(nanoseconds:500_000_000)
+        XCTAssertGreaterThan(player.elapsed,2.8);XCTAssertLessThan(player.elapsed,4.5)
+        player.pause()
+        try await Task.sleep(nanoseconds:200_000_000)
+        let paused=player.elapsed
+        try await Task.sleep(nanoseconds:300_000_000)
+        XCTAssertEqual(player.elapsed,paused,accuracy:0.15)
+        player.resume()
+        for _ in 0..<20 where player.elapsed<paused+0.2{try await Task.sleep(nanoseconds:100_000_000)}
+        XCTAssertGreaterThan(player.elapsed,paused+0.1)
         player.pause()
     }
 }

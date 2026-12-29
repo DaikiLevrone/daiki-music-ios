@@ -7,7 +7,7 @@ settings:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "9"
+    CURRENT_PROJECT_VERSION: "11"
     TARGETED_DEVICE_FAMILY: "1,2"
     CODE_SIGN_STYLE: Manual
 targets:
@@ -25,6 +25,10 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_BITCODE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/AeriCoreBridge.h
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": ["$(inherited)", "$(PROJECT_DIR)/rust-core/target/aarch64-apple-ios/release"]
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": ["$(inherited)", "$(PROJECT_DIR)/rust-core/target/aarch64-apple-ios-sim/release"]
+        OTHER_LDFLAGS: ["$(inherited)", "-laeri_mobile_core", "-framework", "Security", "-framework", "SystemConfiguration"]
   DaikiMusicTests:
     type: bundle.unit-test
     platform: iOS

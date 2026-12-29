@@ -66,7 +66,7 @@ enum TimedLyrics {
     }
 }
 enum MusicMath {
-    static func position(_ value: Double, duration: Double) -> Double { min(max(value.isFinite ? value : 0, 0), duration.isFinite ? max(0, duration) : 0) }
+    static func position(_ value: Double, duration: Double) -> Double { AeriNative.seek(value,duration) }
     static func rotate<T>(_ values: [T], day: Int, heard: Int) -> [T] {
         guard !values.isEmpty else { return [] }
         let n = ((day % values.count) + (heard % values.count) + values.count) % values.count

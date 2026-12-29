@@ -122,9 +122,9 @@ import Foundation
             // Keep catalog identities and playlist sequence, not only the available files.
             var tracks=items.map{library.resolvedTrack($0) ?? $0}
             if !tracks.contains(where:{$0.id==playable.id}){tracks.insert(playable,at:0)}
-            core.start(tracks,at:tracks.firstIndex(where:{$0.id==playable.id}) ?? 0,shuffle:shuffle)
+            guard core.start(tracks,at:tracks.firstIndex(where:{$0.id==playable.id}) ?? 0,shuffle:shuffle) else{showNotice("El motor no pudo iniciar la cola.");return}
         }else if let i=core.entries.firstIndex(where:{$0.track.id==playable.id}){_ = core.jump(i)}
-        else{core.start([playable],at:0,shuffle:shuffle)}
+        else{guard core.start([playable],at:0,shuffle:shuffle) else{showNotice("El motor no pudo iniciar la cola.");return}}
         syncCore();saveCore()
         load(playable,url:url);saveCore()
     }
@@ -204,11 +204,11 @@ import Foundation
     private func update(_ t:CMTime){
         let d=engine.currentItem?.duration.seconds ?? 0
         if d.isFinite,d>0{duration=d}
-        if !scrubbing,engine.currentItem != nil,t.seconds.isFinite{elapsed=max(0,t.seconds)}
+        if !scrubbing,engine.currentItem != nil,t.seconds.isFinite{elapsed=AeriNative.clock(t.seconds,duration)}
         if !counted,playing,elapsed>=20,let current{counted=true;library.noteHeard(current)}
         if abs(elapsed-lastSavedPosition)>=10{lastSavedPosition=elapsed;saveCore()}
     }
-    private func stateChanged(){playing=engine.timeControlStatus == .playing;buffering=engine.timeControlStatus == .waitingToPlayAtSpecifiedRate;publish()}
+    private func stateChanged(){playing=engine.timeControlStatus == .playing;buffering=engine.timeControlStatus == .waitingToPlayAtSpecifiedRate;if playing{core.confirmStarted();saveCore()};publish()}
     private func publish(){
         guard let t=current else{MPNowPlayingInfoCenter.default().nowPlayingInfo=nil;return}
         var info:[String:Any]=[

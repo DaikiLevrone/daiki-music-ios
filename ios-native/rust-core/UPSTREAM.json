@@ -1,0 +1,19 @@
+{
+  "commit": "ea53d94d7106e16223a26f4e249a4e54f4e02bcf",
+  "files": {
+    "src/ui/queue.rs": {
+      "sha256": "852fc4ae74e0e8e84a152e68fc092c5fe5432b650d80fb9eb95bee4e7ace1800",
+      "bytes": 104548
+    },
+    "src/ui/shuffle.rs": {
+      "sha256": "f6df87eec80510ada149f07623e560b64571001dcf5c34490a5e6fc976f62966",
+      "bytes": 18639
+    },
+    "src/ui/hidden.rs": {
+      "sha256": "66c9fd6839b99761c85437fe92f4eae1f3b7d3ea2318fefa13240d24545cbc99",
+      "bytes": 10072
+    }
+  },
+  "license": "GPL-3.0-only",
+  "source": "https://github.com/DaikiLevrone/aeri-tvos"
+}
