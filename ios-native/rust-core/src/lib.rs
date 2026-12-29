@@ -78,3 +78,5 @@ pub extern "C" fn aeri_seek_position(sample:f64,length:f64)->f64{
  if !length.is_finite()||length<=0.0{0.0}else{aeri_clock_position(sample,length,0.0,0.0,false)}
 }
 #[cfg(test)]mod bridge_tests{use super::*;#[test]fn actual_clock_clamps_and_advances(){assert_eq!(aeri_seek_position(9.,5.),5.);assert_eq!(aeri_seek_position(f64::NAN,5.),0.);assert!((aeri_clock_position(2.,8.,0.2,1.,true)-2.2).abs()<0.001);assert_eq!(aeri_clock_position(2.,8.,0.2,1.,false),2.);}}
+
+mod link_pair;mod link_client;

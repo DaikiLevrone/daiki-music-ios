@@ -530,6 +530,7 @@ struct AccountPage:View{
     @State private var importFeed=false
     var body:some View{NavigationStack{
         Form{
+            Section("Dispositivos"){NavigationLink{TVRemotePage()}label:{Label("Control Apple TV",systemImage:"appletvremote.gen4")}}
             Section("Cuenta"){
                 if account.connected {Text(library.accountName.isEmpty ? "Cuenta conectada":library.accountName);Button("Actualizar biblioteca"){Task{await account.restore()}};Button("Cerrar sesión",role:.destructive){account.logout()}}
                 else{Button("Iniciar sesión con Google"){account.signIn()}}
