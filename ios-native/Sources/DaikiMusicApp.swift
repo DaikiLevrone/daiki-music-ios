@@ -414,6 +414,11 @@ struct LibraryPage:View{
                         }.listRowSeparator(.hidden)
                     }
                 }
+                if !library.appleLibraryTracks.isEmpty {
+                    Section("Apple Music · descargadas"){
+                        ForEach(library.appleLibraryTracks){t in TrackRow(track:t,context:library.appleLibraryTracks)}
+                    }
+                }
                 Section("Archivos de audio"){
                     ForEach(library.localAudio){t in TrackRow(track:t,context:library.localAudio)}
                     Button("Importar archivos o carpeta",systemImage:"plus"){importer=true}
@@ -525,6 +530,7 @@ struct SearchPage:View{
 }
 struct AccountPage:View{
     @EnvironmentObject var library:MusicLibrary
+    @EnvironmentObject var player:MusicPlayer
     @EnvironmentObject var account:GoogleAccount
     @Environment(\.dismiss) var dismiss
     @State private var importFeed=false
@@ -539,6 +545,14 @@ struct AccountPage:View{
             Section("Feed original Aeri"){
                 Button("Seleccionar home.json autorizado",systemImage:"folder"){importFeed=true}
                 Text("Lee las secciones originales en su orden. No solicita contraseñas ni cookies. La API oficial de Google no expone el FYP de YouTube Music.").font(.footnote)
+            }
+            Section("Apple Music · biblioteca descargada"){
+                Button("Conectar biblioteca oficial",systemImage:"music.note.house"){Task{await library.connectAppleLibrary()}}
+                .disabled(library.appleLibraryConnecting)
+                if library.appleLibraryConnecting{ProgressView("Conectando...")}
+                Text(library.appleLibraryStatus).font(.footnote)
+                Text("Usa únicamente tus canciones descargadas mediante el reproductor oficial con tu autorización. No busca en el catálogo ni extrae archivos de audio.").font(.footnote)
+                if library.appleLibraryConnected{Button("Desconectar",role:.destructive){player.disconnectAppleLibrary()}}
             }
             Section("Audio del dispositivo"){
                 Button("Conectar biblioteca de música del iPhone",systemImage:"music.note.house"){Task{await library.connectDeviceLibrary()}}
@@ -645,6 +659,7 @@ struct RootView:View{
             }
             #endif
             await account.restore()
+            await library.restoreAppleLibrary()
         }
         .sheet(item:$player.requestedSource,onDismiss:{player.cancelSource()}){track in SourceLinkPage(track:track).presentationDetents([.large]).presentationDragIndicator(.visible)}
         .sheet(isPresented:$previewAccount){AccountPage()}

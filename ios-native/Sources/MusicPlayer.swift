@@ -3,6 +3,7 @@ import Combine
 import MediaPlayer
 import UIKit
 import Foundation
+import MusicKit
 
 @MainActor final class MusicPlayer: ObservableObject {
     @Published private(set) var current: MediaTrack?
@@ -40,6 +41,12 @@ import Foundation
     func cancelSource() { requestedSource=nil;requestedContext=nil }
     @Published private(set) var currentArtwork: UIImage?
     private let engine=AVPlayer()
+    private lazy var applePlayer=ApplicationMusicPlayer.shared
+    private var appleMode=false
+    private var appleTimer:Timer?
+    private var appleStartTask:Task<Void,Never>?
+    private var appleStarted=false
+    private var appleQueueMap:[String:UUID]=[:]
     private var core=AeriQueueCore()
     private var lastSavedPosition:Double = -10
     private var resumePosition:Double?
@@ -80,7 +87,7 @@ import Foundation
         }
         rate=engine.observe(\.timeControlStatus,options:[.new]){[weak self] _,_ in Task{@MainActor in self?.stateChanged()}}
         end=NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:nil,queue:.main){[weak self] note in
-            Task{@MainActor in guard let self,let item=note.object as? AVPlayerItem,item===self.engine.currentItem else{return};self.finished()}
+            Task{@MainActor in guard let self,!self.appleMode,let item=note.object as? AVPlayerItem,item===self.engine.currentItem else{return};self.finished()}
         }
         interrupt=NotificationCenter.default.addObserver(forName:AVAudioSession.interruptionNotification,object:nil,queue:.main){[weak self] note in
             let raw=note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
@@ -114,8 +121,8 @@ import Foundation
         playResolved(track,in:items)
     }
     private func playResolved(_ track:MediaTrack,in items:[MediaTrack]?){
-        guard let playable=library.resolvedTrack(track),let url=library.audioURL(playable)else{
-            showNotice("No se encontró audio autorizado para esta canción en tu biblioteca.");return
+        guard let playable=library.resolvedTrack(track),library.hasPlayableSource(playable)else{
+            showNotice("No hay coincidencia de audio local. Revisa la biblioteca Apple Music descargada en Cuenta o importa tu archivo autorizado.");return
         }
         requestedSource=nil;requestedContext=nil
         if let items {
@@ -126,9 +133,91 @@ import Foundation
         }else if let i=core.entries.firstIndex(where:{$0.track.id==playable.id}){_ = core.jump(i)}
         else{core.start([playable],at:0,shuffle:shuffle)}
         syncCore();saveCore()
-        load(playable,url:url);saveCore()
+        loadResolved(playable);saveCore()
+    }
+    private func loadResolved(_ t:MediaTrack) {
+        if let song=library.appleSong(t){loadApple(t,song:song)}
+        else if let url=library.audioURL(t){load(t,url:url)}
+        else{showNotice("La canción no está disponible en la biblioteca autorizada.")}
+    }
+    private func loadApple(_ t:MediaTrack,song:Song){
+        stopApple()
+        for (command,target) in commandTargets{command.removeTarget(target)}
+        commandTargets=[]
+        MPNowPlayingInfoCenter.default().nowPlayingInfo=nil
+        appleMode=true;generation=UUID();let g=generation
+        engine.pause();engine.replaceCurrentItem(with:nil)
+        artworkTask?.cancel();current=t;elapsed=0;duration=t.duration ?? 0
+        currentArtwork=nil;counted=false;buffering=true;playing=false;appleStarted=false
+        resumePosition=nil
+        // Only queue consecutive, uniquely identified downloaded library songs.
+        // The native player, not our timer, advances those songs in background.
+        var songs:[Song]=[song];appleQueueMap=[:]
+        if let token=core.current?.token{appleQueueMap[song.id.rawValue]=token}
+        if repeatMode != 1,index+1<core.entries.count {
+            for i in (index+1)..<core.entries.count {
+                guard let linked=library.resolvedTrack(core.entries[i].track),
+                      let next=library.appleSong(linked),appleQueueMap[next.id.rawValue]==nil else{break}
+                songs.append(next);appleQueueMap[next.id.rawValue]=core.entries[i].token
+            }
+        }
+        let plannedSongs=songs
+        appleStartTask=Task{[weak self] in
+            guard let self,self.appleMode,self.generation==g else{return}
+            do {
+                let verified=try await self.library.verifiedDownloadedAppleSongs(plannedSongs)
+                guard !Task.isCancelled,self.appleMode,self.generation==g else{return}
+                guard let first=verified.first,first.id==song.id else{
+                    self.buffering=false;self.showNotice("La descarga ya no está disponible en la biblioteca autorizada.");return
+                }
+                self.applePlayer.queue=ApplicationMusicPlayer.Queue(for:verified,startingAt:first)
+                try await self.applePlayer.play()
+                guard !Task.isCancelled,self.appleMode,self.generation==g else{return}
+                self.buffering=false;self.updateApple()
+            } catch {
+                guard self.appleMode,self.generation==g else{return}
+                self.buffering=false;self.playing=false
+                self.showNotice("Apple Music no pudo reproducir esta canción descargada. Verifica la licencia, suscripción y App Service MusicKit.")
+            }
+        }
+        let timer=Timer(timeInterval:0.25,repeats:true){[weak self] _ in Task{@MainActor in self?.updateApple()}}
+        RunLoop.main.add(timer,forMode:.common);appleTimer=timer
+    }
+    private func stopApple(){
+        guard appleMode else{return}
+        appleMode=false;appleTimer?.invalidate();appleTimer=nil
+        appleStartTask?.cancel();appleStartTask=nil
+        applePlayer.stop();appleStarted=false;appleQueueMap=[:]
+        registerCommands()
+    }
+    func disconnectAppleLibrary(){
+        if appleMode{stopApple();playing=false;buffering=false;current=nil;currentArtwork=nil;publish()}
+        library.disconnectAppleLibrary()
+    }
+    private func updateApple(){
+        guard appleMode else{return}
+        // If system permission was withdrawn, do not retain the playback route.
+        guard MusicAuthorization.currentStatus == .authorized else{disconnectAppleLibrary();return}
+        let prior=playing,priorElapsed=elapsed
+        let state=applePlayer.state.playbackStatus
+        if let id=applePlayer.queue.currentEntry?.item?.id.rawValue,
+           let token=appleQueueMap[id],let i=core.entries.firstIndex(where:{$0.token==token}),i != index,core.jump(i),
+           let entry=core.current,let track=library.resolvedTrack(entry.track){
+            syncCore();current=track;duration=track.duration ?? 0;elapsed=0
+            currentArtwork=nil;counted=false;saveCore()
+        }
+        playing=state == .playing
+        if playing{appleStarted=true;buffering=false}
+        let time=applePlayer.playbackTime
+        if !scrubbing,time.isFinite,time>=0{elapsed=max(0,min(time,duration))}
+        if !counted,playing,elapsed>=20,let current{counted=true;library.noteHeard(current)}
+        if abs(elapsed-lastSavedPosition)>=10{lastSavedPosition=elapsed;saveCore()}
+        if prior,appleStarted,state == .stopped,duration>0,max(elapsed,priorElapsed)>=duration-1 {
+            appleStarted=false;finished()
+        }
     }
     private func load(_ t:MediaTrack,url:URL){
+        stopApple()
         do{try activateAudio()}catch{self.error=error.localizedDescription;return}
         generation=UUID();let g=generation
         resumePosition=nil;current=t;elapsed=0;duration=t.duration ?? 0;currentArtwork=library.deviceArtwork(t);counted=false;buffering=true
@@ -148,9 +237,22 @@ import Foundation
             }
         }
     }
-    func pause(){engine.pause();playing=false;saveCore();publish()}
+    func pause(){if appleMode{applePlayer.pause()}else{engine.pause()};playing=false;buffering=false;saveCore();publish()}
     func resume(){
         guard let current else{return}
+        if appleMode{
+            let g=generation
+            Task{[weak self] in
+                guard let self,self.appleMode,let song=self.library.appleSong(current) else{return}
+                do {
+                    let verified=try await self.library.verifiedDownloadedAppleSongs([song])
+                    guard self.appleMode,self.generation==g else{return}
+                    guard !verified.isEmpty else{self.showNotice("La descarga ya no está disponible.");return}
+                    try await self.applePlayer.play()
+                }catch{if self.appleMode,self.generation==g{self.showNotice("Apple Music no pudo reanudar la reproducción.")}}
+            };return
+        }
+        if let song=library.appleSong(current){loadApple(current,song:song);return}
         if engine.currentItem==nil,let url=library.audioURL(current){let offset=resumePosition ?? elapsed;load(current,url:url);if offset>0{engine.seek(to:CMTime(seconds:offset,preferredTimescale:600));elapsed=offset};saveCore();return}
         do{try activateAudio();engine.play();stateChanged()}catch{self.error=error.localizedDescription}
     }
@@ -159,6 +261,7 @@ import Foundation
     func scrubPreview(_ seconds:Double){elapsed=MusicMath.position(seconds,duration:duration)}
     func seek(_ seconds:Double) {
         let target=MusicMath.position(seconds,duration:duration);elapsed=target;scrubbing=false
+        if appleMode{applePlayer.playbackTime=target;saveCore();return}
         engine.seek(to:CMTime(seconds:target,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero){[weak self] _ in Task{@MainActor in self?.publish()}}
         saveCore();publish()
     }
@@ -177,10 +280,10 @@ import Foundation
     }
     private func playCurrent(){
         guard let entry=core.current else{return}
-        guard let linked=library.resolvedTrack(entry.track),let url=library.audioURL(linked)else{
+        guard let linked=library.resolvedTrack(entry.track),library.hasPlayableSource(linked)else{
             error="Esta canciÃ³n no tiene audio autorizado.";return
         }
-        load(linked,url:url);saveCore()
+        loadResolved(linked);saveCore()
     }
     func jump(_ i:Int){
         guard core.entries.indices.contains(i)else{return}
@@ -202,14 +305,16 @@ import Foundation
         pause()
     }
     private func update(_ t:CMTime){
+        guard !appleMode else{return}
         let d=engine.currentItem?.duration.seconds ?? 0
         if d.isFinite,d>0{duration=d}
         if !scrubbing,engine.currentItem != nil,t.seconds.isFinite{elapsed=max(0,t.seconds)}
         if !counted,playing,elapsed>=20,let current{counted=true;library.noteHeard(current)}
         if abs(elapsed-lastSavedPosition)>=10{lastSavedPosition=elapsed;saveCore()}
     }
-    private func stateChanged(){playing=engine.timeControlStatus == .playing;buffering=engine.timeControlStatus == .waitingToPlayAtSpecifiedRate;publish()}
+    private func stateChanged(){guard !appleMode else{return};playing=engine.timeControlStatus == .playing;buffering=engine.timeControlStatus == .waitingToPlayAtSpecifiedRate;publish()}
     private func publish(){
+        guard !appleMode else{return}
         guard let t=current else{MPNowPlayingInfoCenter.default().nowPlayingInfo=nil;return}
         var info:[String:Any]=[
             MPMediaItemPropertyTitle:t.title,MPMediaItemPropertyArtist:t.artist,

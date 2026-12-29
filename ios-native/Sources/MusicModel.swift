@@ -3,8 +3,9 @@ import AVFoundation
 import Combine
 import MediaPlayer
 import UIKit
+import MusicKit
 
-enum TrackSource: String, Codable, Hashable { case file, authorizedURL, deviceLibrary, youtubeMetadata }
+enum TrackSource: String, Codable, Hashable { case file, authorizedURL, deviceLibrary, appleLibrary, youtubeMetadata }
 struct MediaTrack: Identifiable, Codable, Hashable {
     var id: String
     var title: String
@@ -18,8 +19,9 @@ struct MediaTrack: Identifiable, Codable, Hashable {
     var streamURL: URL? = nil
     var externalURL: URL? = nil
     var devicePersistentID: UInt64? = nil
+    var appleLibraryID: String? = nil
     var searchableText: String { "\(title) \(artist) \(album)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current) }
-    var canPlay: Bool { source == .deviceLibrary ? devicePersistentID != nil : source != .youtubeMetadata && (fileName != nil || streamURL?.scheme == "https") }
+    var canPlay: Bool { source == .appleLibrary ? appleLibraryID != nil : (source == .deviceLibrary ? devicePersistentID != nil : source != .youtubeMetadata && (fileName != nil || streamURL?.scheme == "https")) }
 }
 struct MusicPlaylist: Identifiable, Codable, Hashable {
     var id: String; var name: String; var tracks: [MediaTrack]
@@ -77,11 +79,110 @@ enum MusicMath {
     @Published private(set) var local: [MediaTrack] = [] {didSet{sourceIndex=nil;sourceByID=nil}}
     @Published private(set) var deviceTracks: [MediaTrack] = [] {didSet{sourceIndex=nil;sourceByID=nil}}
     @Published private(set) var deviceAudioStatus = "Biblioteca del iPhone no conectada"
+    @Published private(set) var appleLibraryTracks:[MediaTrack]=[] {didSet{sourceIndex=nil;sourceByID=nil}}
+    @Published private(set) var appleLibraryStatus="Biblioteca Apple Music sin conectar"
+    @Published private(set) var appleLibraryConnecting=false
+    @Published private(set) var appleLibraryConnected=false
+    private var appleLibrarySongs:[String:Song]=[:]
+    private var appleLibraryGeneration=UUID()
+    private let appleOptInKey="DaikiMusic.officialAppleLocalLibrary"
+    // Explicit opt-in is independent of the Google metadata account.
+    // Never query the external Apple Music catalog or retrieve audio URLs.
+    func connectAppleLibrary() async {
+        guard !appleLibraryConnecting else{return}
+        let status=await MusicAuthorization.request()
+        guard status == .authorized else{
+            appleLibraryStatus="Permiso de biblioteca Apple Music no concedido."
+            return
+        }
+        UserDefaults.standard.set(true,forKey:appleOptInKey)
+        await refreshAppleLibrary()
+    }
+    func restoreAppleLibrary() async {
+        guard UserDefaults.standard.bool(forKey:appleOptInKey) else{return}
+        guard MusicAuthorization.currentStatus == .authorized else {
+            appleLibraryStatus="La autorización de Apple Music ya no está disponible."
+            return
+        }
+        await refreshAppleLibrary()
+    }
+    func disconnectAppleLibrary(){
+        appleLibraryGeneration=UUID();appleLibraryConnecting=false;appleLibraryConnected=false
+        appleLibrarySongs=[:];appleLibraryTracks=[]
+        UserDefaults.standard.removeObject(forKey:appleOptInKey)
+        appleLibraryStatus="Biblioteca Apple Music sin conectar"
+    }
+    private func refreshAppleLibrary() async {
+        guard !appleLibraryConnecting,MusicAuthorization.currentStatus == .authorized else{return}
+        appleLibraryGeneration=UUID();let g=appleLibraryGeneration
+        appleLibraryConnecting=true
+        defer{if g==appleLibraryGeneration{appleLibraryConnecting=false}}
+        appleLibraryStatus="Comprobando el servicio oficial de Apple Music…"
+        do {
+            let subscription=try await MusicSubscription.current
+            guard g==appleLibraryGeneration else{return}
+            guard subscription.canPlayCatalogContent else{
+                appleLibrarySongs=[:];appleLibraryTracks=[];appleLibraryConnected=false
+                appleLibraryStatus="No hay una suscripción Apple Music activa que habilite el reproductor oficial."
+                return
+            }
+            var request=MusicLibraryRequest<Song>()
+            request.includeOnlyDownloadedContent=true
+            request.limit=100
+            var page=try await request.response().items
+            var songs:[String:Song]=[:];var tracks:[MediaTrack]=[]
+            while true {
+                guard g==appleLibraryGeneration,MusicAuthorization.currentStatus == .authorized else{return}
+                for song in page {
+                    // The downloaded-only library request is the sole source of Song values.
+                    guard song.playParameters != nil else{continue}
+                    let id=song.id.rawValue
+                    guard songs[id]==nil else{continue}
+                    songs[id]=song
+                    tracks.append(MediaTrack(id:"apple-library:"+id,title:song.title,artist:song.artistName,
+                      album:song.albumTitle ?? "",duration:song.duration,source:.appleLibrary,appleLibraryID:id))
+                }
+                if !page.hasNextBatch{break}
+                guard let next=try await page.nextBatch(limit:100)else{break}
+                page=next
+            }
+            guard g==appleLibraryGeneration else{return}
+            appleLibrarySongs=songs;appleLibraryTracks=tracks;appleLibraryConnected=true
+            appleLibraryStatus=tracks.isEmpty ? "Biblioteca conectada; no hay canciones descargadas reproducibles." : "\(tracks.count) canciones descargadas de Apple Music disponibles."
+        } catch {
+            guard g==appleLibraryGeneration else{return}
+            appleLibrarySongs=[:];appleLibraryTracks=[];appleLibraryConnected=false
+            appleLibraryStatus="MusicKit no disponible. Se requiere activar su App Service para el identificador real firmado en el portal de Apple Developer; no se ha verificado con la cuenta de firma gratuita."
+        }
+    }
+    func appleSong(_ t:MediaTrack)->Song? {
+        guard t.source == .appleLibrary,appleLibraryConnected,MusicAuthorization.currentStatus == .authorized,
+            let id=t.appleLibraryID else{return nil}
+        return appleLibrarySongs[id]
+    }
+    // Revalidate the selected native queue against downloaded library items at playback
+    // time, since the user can remove downloads after the initial connection.
+    func verifiedDownloadedAppleSongs(_ songs:[Song]) async throws -> [Song] {
+        guard appleLibraryConnected,MusicAuthorization.currentStatus == .authorized,!songs.isEmpty else{return []}
+        var request=MusicLibraryRequest<Song>()
+        request.includeOnlyDownloadedContent=true
+        request.filter(matching:\.id,memberOf:songs.map(\.id))
+        request.limit=songs.count
+        let response=try await request.response()
+        guard appleLibraryConnected,MusicAuthorization.currentStatus == .authorized else{return []}
+        let available=Dictionary(uniqueKeysWithValues:response.items.filter{$0.playParameters != nil}.map{($0.id,$0)})
+        // Queue order is preserved; stop at first missing item rather than sourcing
+        // a cloud item or substituting unrelated catalog content.
+        return Array(songs.prefix(while:{available[$0.id] != nil})).compactMap{available[$0.id]}
+    }
+    func hasPlayableSource(_ t:MediaTrack)->Bool {
+        t.source == .appleLibrary ? appleSong(t) != nil : audioURL(t) != nil
+    }
     private var sourceIndex:[String:[MediaTrack]]?
     private var sourceByID:[String:MediaTrack]?
     private func ensureSourceIndex(){
         if sourceIndex==nil{
-            let tracks=localAudio
+            let tracks=localAudio+appleLibraryTracks
             sourceIndex=Dictionary(grouping:tracks,by:LocalAudioResolver.key)
             var ids:[String:MediaTrack]=[:]
             for t in tracks where ids[t.id]==nil {ids[t.id]=t}
@@ -150,7 +251,7 @@ enum MusicMath {
     func replaceAccount(name: String, lists: [MusicPlaylist]) { accountName=name; playlists=lists }
     func clearAccount() { accountName=""; playlists=[]; originalHome=[]; try? FileManager.default.removeItem(at:folder.appendingPathComponent("authorized-home-metadata.json")) }
     var all: [MediaTrack] {
-        var seen = Set<String>(); return (localAudio + playlists.flatMap(\.tracks)).filter { seen.insert($0.id).inserted }
+        var seen = Set<String>(); return (localAudio + appleLibraryTracks + playlists.flatMap(\.tracks)).filter { seen.insert($0.id).inserted }
     }
     func recentTracks() -> [MediaTrack] { let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id,$0) }); return history.compactMap { byID[$0] } }
     @Published private(set) var originalHome: [OriginalShelf] = []
@@ -219,11 +320,15 @@ enum MusicMath {
     }
     func resolvedTrack(_ track: MediaTrack) -> MediaTrack? {
         ensureSourceIndex()
-        if let saved=sourceByID?[track.id],saved.canPlay,audioURL(saved) != nil{return saved}
-        if track.canPlay && audioURL(track) != nil { return track }
-        guard let match=LocalAudioResolver.match(track,in:sourceIndex?[LocalAudioResolver.key(track)] ?? [],available:{self.audioURL($0) != nil}) else{return nil}
+        if let saved=sourceByID?[track.id],saved.canPlay,hasPlayableSource(saved){return saved}
+        if track.canPlay && hasPlayableSource(track) { return track }
+        let candidates=sourceIndex?[LocalAudioResolver.key(track)] ?? []
+        let localMatches=candidates.filter{$0.source != .appleLibrary}
+        let appleMatches=candidates.filter{$0.source == .appleLibrary}
+        guard let match=LocalAudioResolver.match(track,in:localMatches,available:{self.hasPlayableSource($0)})
+            ?? (localMatches.isEmpty ? LocalAudioResolver.match(track,in:appleMatches,available:{self.hasPlayableSource($0)}) : nil) else{return nil}
         var linked=track;linked.source=match.source;linked.fileName=match.fileName;linked.streamURL=match.streamURL
-        linked.devicePersistentID=match.devicePersistentID;linked.artworkFile=match.artworkFile
+        linked.devicePersistentID=match.devicePersistentID;linked.artworkFile=match.artworkFile;linked.appleLibraryID=match.appleLibraryID
         linked.duration=match.duration ?? track.duration
         return linked
     }
@@ -275,7 +380,7 @@ enum MusicMath {
         } catch { try? FileManager.default.removeItem(at:target);self.error=error.localizedDescription;return nil }
     }
     func audioURL(_ t: MediaTrack) -> URL? {
-        guard t.canPlay else { return nil }
+        guard t.canPlay,t.source != .appleLibrary else { return nil }
         if t.source == .deviceLibrary {
             guard MPMediaLibrary.authorizationStatus() == .authorized,let id=t.devicePersistentID else{return nil}
             return deviceURLs[id]

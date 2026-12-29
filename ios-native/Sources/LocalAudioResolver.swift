@@ -17,7 +17,11 @@ enum LocalAudioResolver {
         for item in candidates where item.canPlay && available(item) {
             guard normalized(item.title)==title,normalized(item.artist,artist:true)==artist else{continue}
             if let a=catalog.duration,let b=item.duration,a>0,b>0,abs(a-b)>5 {continue}
-            let identity=item.devicePersistentID.map{"device:\($0)"} ?? item.fileName.map{"file:\($0)"} ?? item.streamURL?.absoluteString ?? item.id
+            let identity:String
+            if let id=item.appleLibraryID{identity="apple-library:"+id}
+            else if let id=item.devicePersistentID{identity="device:"+String(id)}
+            else if let file=item.fileName{identity="file:"+file}
+            else{identity=item.streamURL?.absoluteString ?? item.id}
             distinct[identity]=item
         }
         return distinct.count==1 ? distinct.values.first : nil
