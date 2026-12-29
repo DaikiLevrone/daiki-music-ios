@@ -65,6 +65,7 @@ import Foundation
     private var itemStatus: NSKeyValueObservation?
     private var end: NSObjectProtocol?
     private var interrupt: NSObjectProtocol?
+    private var interruptionPolicy=PlaybackInterruptionPolicy()
     private var route: NSObjectProtocol?
     private var artworkTask: Task<Void,Never>?
     private var commandTargets: [(MPRemoteCommand,Any)] = []
@@ -84,7 +85,11 @@ import Foundation
         }
         interrupt=NotificationCenter.default.addObserver(forName:AVAudioSession.interruptionNotification,object:nil,queue:.main){[weak self] note in
             let raw=note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-            Task{@MainActor in if raw==AVAudioSession.InterruptionType.began.rawValue {self?.pause()} }
+            let options=AVAudioSession.InterruptionOptions(rawValue:note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            Task{@MainActor in
+                guard let raw,let type=AVAudioSession.InterruptionType(rawValue:raw)else{return}
+                self?.handleAudioInterruption(type,recommended:options.contains(.shouldResume))
+            }
         }
         route=NotificationCenter.default.addObserver(forName:AVAudioSession.routeChangeNotification,object:nil,queue:.main){[weak self] note in
             let raw=note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
@@ -129,7 +134,10 @@ import Foundation
         load(playable,url:url);saveCore()
     }
     private func load(_ t:MediaTrack,url:URL){
-        do{try activateAudio()}catch{self.error=error.localizedDescription;return}
+        let startImmediately=interruptionPolicy.requestPlay()
+        if startImmediately{
+            do{try activateAudio()}catch{interruptionPolicy.cancel();self.error=error.localizedDescription;return}
+        }
         generation=UUID();let g=generation
         resumePosition=nil;current=t;elapsed=0;duration=t.duration ?? 0;currentArtwork=library.deviceArtwork(t);counted=false;buffering=true
         let item=AVPlayerItem(url:url);item.preferredForwardBufferDuration=5
@@ -137,7 +145,7 @@ import Foundation
             let failed=value.status == .failed;let message=value.error?.localizedDescription
             Task{@MainActor in if let self,self.generation==g,failed{self.error=message ?? "No se pudo reproducir";self.buffering=false;self.pause()}}
         }
-        engine.replaceCurrentItem(with:item);engine.play();stateChanged()
+        engine.replaceCurrentItem(with:item);if startImmediately{engine.play()};stateChanged()
         artworkTask?.cancel()
         if currentArtwork==nil,let a=library.imageURL(t){
             artworkTask=Task{[weak self] in
@@ -148,11 +156,22 @@ import Foundation
             }
         }
     }
-    func pause(){engine.pause();playing=false;saveCore();publish()}
+    private func suspendPlayback(){engine.pause();playing=false;buffering=false;saveCore();publish()}
+    func pause(){interruptionPolicy.cancel();suspendPlayback()}
+    func handleAudioInterruption(_ type:AVAudioSession.InterruptionType,recommended:Bool){
+        switch type{
+        case .began:
+            interruptionPolicy.begin()
+            suspendPlayback()
+        case .ended:
+            if interruptionPolicy.end(recommended:recommended){resume()}
+        @unknown default:break
+        }
+    }
     func resume(){
-        guard let current else{return}
+        guard let current,interruptionPolicy.requestPlay() else{return}
         if engine.currentItem==nil,let url=library.audioURL(current){let offset=resumePosition ?? elapsed;load(current,url:url);if offset>0{engine.seek(to:CMTime(seconds:offset,preferredTimescale:600));elapsed=offset};saveCore();return}
-        do{try activateAudio();engine.play();stateChanged()}catch{self.error=error.localizedDescription}
+        do{try activateAudio();engine.play();stateChanged()}catch{interruptionPolicy.cancel();self.error=error.localizedDescription}
     }
     func toggle(){playing ? pause():resume()}
     func beginScrub(){scrubbing=true}
