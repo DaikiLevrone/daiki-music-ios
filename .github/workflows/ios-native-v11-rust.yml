@@ -65,7 +65,11 @@ jobs:
           cargo build --manifest-path rust-core/Cargo.toml --release --target aarch64-apple-ios
           cargo build --manifest-path rust-core/Cargo.toml --release --target aarch64-apple-ios-sim
           xcrun lipo rust-core/target/aarch64-apple-ios/release/libaeri_mobile_core.a -verify_arch arm64
-          xcrun nm -gU rust-core/target/aarch64-apple-ios/release/libaeri_mobile_core.a > "$RUNNER_TEMP/aeri-rust-symbols.txt"
+          rustup component add llvm-tools-preview
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          llvm_nm="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-nm"
+          test -x "$llvm_nm"
+          "$llvm_nm" --extern-only --defined-only rust-core/target/aarch64-apple-ios/release/libaeri_mobile_core.a > "$RUNNER_TEMP/aeri-rust-symbols.txt"
           for symbol in aeri_core_abi_version aeri_queue_apply aeri_clock_position aeri_seek_position; do
             grep -E "T _$symbol$" "$RUNNER_TEMP/aeri-rust-symbols.txt"
           done
