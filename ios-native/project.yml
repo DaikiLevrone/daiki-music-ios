@@ -27,7 +27,7 @@ targets:
         ENABLE_BITCODE: NO
         SWIFT_OBJC_BRIDGING_HEADER: Sources/AeriCoreBridge.h
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": ["$(inherited)", "$(PROJECT_DIR)/rust-core/target/aarch64-apple-ios/release"]
-        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": ["$(inherited)", "$(PROJECT_DIR)/rust-core/target/aarch64-apple-ios-sim/release"]
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": ["$(inherited)", "$(PROJECT_DIR)/rust-core/target/x86_64-apple-ios/release"]
         OTHER_LDFLAGS: ["$(inherited)", "-laeri_mobile_core", "-framework", "Security", "-framework", "SystemConfiguration"]
   DaikiMusicTests:
     type: bundle.unit-test

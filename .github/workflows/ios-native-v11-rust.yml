@@ -14,8 +14,8 @@ permissions:
   contents: read
 jobs:
   preview:
-    runs-on: macos-26
-    timeout-minutes: 45
+    runs-on: macos-26-intel
+    timeout-minutes: 55
     defaults:
       run:
         working-directory: ios-native
@@ -23,12 +23,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Select known iOS 26.2 ARM runtime and boot fresh simulator
+      - name: Select known iOS 26.2 Intel runtime and boot fresh simulator
         timeout-minutes: 12
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = x86_64
           sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
           xcodebuild -version
           xcrun simctl list runtimes
@@ -60,10 +60,10 @@ jobs:
               assert hashlib.sha256(raw).hexdigest()==meta["sha256"], f
           PY
           rustc --version
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          rustup target add aarch64-apple-ios x86_64-apple-ios
           cargo test --manifest-path rust-core/Cargo.toml
           cargo build --manifest-path rust-core/Cargo.toml --release --target aarch64-apple-ios
-          cargo build --manifest-path rust-core/Cargo.toml --release --target aarch64-apple-ios-sim
+          cargo build --manifest-path rust-core/Cargo.toml --release --target x86_64-apple-ios
           xcrun lipo rust-core/target/aarch64-apple-ios/release/libaeri_mobile_core.a -verify_arch arm64
           rustup component add llvm-tools-preview
           host="$(rustc -vV | sed -n 's/^host: //p')"
@@ -140,8 +140,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild build-for-testing -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$DAIKI_SIM" -derivedDataPath "$RUNNER_TEMP/daiki-preview" CODE_SIGNING_ALLOWED=NO
-          xcodebuild test-without-building -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$DAIKI_SIM" -derivedDataPath "$RUNNER_TEMP/daiki-preview" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 CODE_SIGNING_ALLOWED=NO
+          xcodebuild build-for-testing -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$DAIKI_SIM" -derivedDataPath "$RUNNER_TEMP/daiki-preview" CODE_SIGNING_ALLOWED=NO ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES
+          xcodebuild test-without-building -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$DAIKI_SIM" -derivedDataPath "$RUNNER_TEMP/daiki-preview" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 CODE_SIGNING_ALLOWED=NO ARCHS=x86_64 ONLY_ACTIVE_ARCH=YES
       - name: Upload the single device IPA
         uses: actions/upload-artifact@v6
         with:
