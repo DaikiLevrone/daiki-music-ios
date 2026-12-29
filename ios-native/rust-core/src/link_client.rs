@@ -90,8 +90,34 @@ fn session_keys(pair_key: &[u8], dh: &[u8], phone: &Start, desktop: &Start) -> (
 fn frame(v:&Value)->Vec<u8>{let t=v.to_string();let mut b=(t.len()as u32).to_be_bytes().to_vec();b.extend(t.as_bytes());b}
 fn dec(v:&Value,k:&str,min:usize,max:usize)->Option<Vec<u8>>{let b=BASE64.decode(v.get(k)?.as_str()?).ok()?;(min..=max).contains(&b.len()).then_some(b)}
 fn id(v:&str)->bool{v.len()==16&&v.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
+
+const FEED_CAP:&str="feed-meta-v1";
+fn exact(v:&Value,keys:&[&str])->bool{v.as_object().is_some_and(|o|o.len()==keys.len()&&keys.iter().all(|k|o.contains_key(*k)))}
+fn label(v:&Value)->Option<&str>{v.as_str().filter(|s|s.len()<=256)}
+fn checked_feed(v:&Value,n:u64)->Option<Value>{
+ if v["t"]!="home_metadata"||v["n"].as_u64()!=Some(n){return None}
+ let status=v["status"].as_str()?;
+ if !["ok","unavailable","logged_out"].contains(&status){return None}
+ if status!="ok"{return Some(json!({"t":"home_metadata","n":n,"status":status,"revision":"","shelves":[]}))}
+ if !exact(v,&["t","n","status","revision","shelves"])||v.to_string().len()>512*1024{return None}
+ let revision=v["revision"].as_str().filter(|x|!x.is_empty()&&x.len()<=128)?;
+ let shelves=v["shelves"].as_array().filter(|s|s.len()<=30)?;
+ let mut out=vec![];
+ for shelf in shelves{
+  if !exact(shelf,&["title","kind","rows","items"]){return None}
+  let kind=shelf["kind"].as_str().filter(|s|["songs","cards"].contains(s))?;
+  let rows=shelf["rows"].as_u64().filter(|x|(1..=5).contains(x))?;
+  let mut items=vec![];
+  for item in shelf["items"].as_array().filter(|x|x.len()<=30)?{
+   if !exact(item,&["title","artist","album"]){return None}
+   items.push(json!({"title":label(&item["title"])?,"artist":label(&item["artist"])?,"album":label(&item["album"])?}));
+  }
+  out.push(json!({"title":label(&shelf["title"])?,"kind":kind,"rows":rows,"items":items}));
+ }
+ Some(json!({"t":"home_metadata","n":n,"status":status,"revision":revision,"shelves":out}))
+}
 enum Phase {Pair(Srp),PairAck(String,[u8;32]),Open(Vec<u8>,Start,String,[u8;32]),Hello,Ready,Done}
-pub struct Client{phone:String,name:String,phase:Phase,preamble:bool,raw:Vec<u8>,plain:Vec<u8>,cipher:Option<Cipher>,counter:u64,first:Vec<u8>}
+pub struct Client{phone:String,name:String,phase:Phase,preamble:bool,raw:Vec<u8>,plain:Vec<u8>,cipher:Option<Cipher>,counter:u64,first:Vec<u8>,feed_cap:bool,feed_pending:Option<u64>}
 impl Client{
  fn new(v:Value)->Option<Self>{
  let phone=v["phone"].as_str()?.to_owned();if !id(&phone){return None}
@@ -108,7 +134,7 @@ impl Client{
  let msg=json!({"t":"open","v":1,"id":phone,"n":BASE64.encode(&start.n),"e":BASE64.encode(&start.e)});
  (Phase::Open(r,start,desktop,key),msg)
  };
- let mut out=PREAMBLE.to_vec();out.extend(frame(&first));Some(Self{phone,name,phase,preamble:false,raw:vec![],plain:vec![],cipher:None,counter:0,first:out})
+ let mut out=PREAMBLE.to_vec();out.extend(frame(&first));Some(Self{phone,name,phase,preamble:false,raw:vec![],plain:vec![],cipher:None,counter:0,first:out,feed_cap:false,feed_pending:None})
  }
  fn message(&mut self,v:Value,out:&mut Vec<u8>,events:&mut Vec<Value>)->Option<()>{
  let phase=std::mem::replace(&mut self.phase,Phase::Done);
@@ -127,12 +153,16 @@ impl Client{
  let other=Start{n:dec(&v,"n",32,32)?,e:dec(&v,"e",384,384)?};
  let mut dh=meet(&r,&other.e)?;let (p2d,d2p)=session_keys(&key,&dh,&phone,&other);wipe(&mut r);wipe(&mut key);wipe(&mut dh);
  self.cipher=Some(Cipher::with(p2d,d2p));self.phase=Phase::Hello;
- let hello=json!({"t":"hello","app":"phone","ver":"12","name":self.name,"now":0,"caps":["remote","speed"]});
+ let hello=json!({"t":"hello","app":"phone","ver":"12","name":self.name,"now":0,"caps":["remote","speed",FEED_CAP]});
  out.extend(self.cipher.as_mut()?.seal(&frame(&hello)));
  },
- Phase::Hello=>{if v["t"]!="hello"||!v["caps"].as_array()?.iter().any(|x|x=="remote"){return None}self.phase=Phase::Ready;events.push(json!({"t":"connected","name":v["name"]}));out.extend(self.cipher.as_mut()?.seal(&frame(&json!({"t":"queue"}))));},
+ Phase::Hello=>{if v["t"]!="hello"||!v["caps"].as_array()?.iter().any(|x|x=="remote"){return None}self.phase=Phase::Ready;self.feed_cap=v["caps"].as_array()?.iter().any(|x|x==FEED_CAP);events.push(json!({"t":"connected","name":v["name"],"feedMeta":self.feed_cap}));out.extend(self.cipher.as_mut()?.seal(&frame(&json!({"t":"queue"}))));},
  Phase::Ready=>{self.phase=Phase::Ready;match v["t"].as_str()?{
  "state"|"tick"|"queue"|"ok"|"no"=>events.push(v),
+ "home_metadata" if self.feed_cap=>{
+  if let Some(n)=self.feed_pending{if v["n"].as_u64()==Some(n){self.feed_pending=None;if let Some(feed)=checked_feed(&v,n){events.push(feed)}else{events.push(json!({"t":"home_metadata_invalidated"}))}}}
+ },
+ "home_metadata_invalidated" if self.feed_cap=>{self.feed_pending=None;events.push(json!({"t":"home_metadata_invalidated"}));},
  "ping"=>out.extend(self.cipher.as_mut()?.seal(&frame(&json!({"t":"pong"})))),
  _=>{}
  }},
@@ -162,8 +192,10 @@ impl Client{
  "play"|"pause"|"next"|"prev"=>json!({"t":"cmd","k":k}),
  "seek"=>json!({"t":"cmd","k":k,"pos":v["pos"].as_u64()?.min(604800000)}),
  "jump"=>{let id=v["id"].as_str()?;if id.is_empty()||id.len()>128{return None}json!({"t":"cmd","k":k,"id":id,"index":v["index"].as_u64()?})},
- "queue"=>json!({"t":"queue"}),_=>return None};
- if k!="queue"{self.counter=self.counter.checked_add(1)?;cmd["n"]=self.counter.into();}
+ "queue"=>json!({"t":"queue"}),
+ "home_metadata" if self.feed_cap=>json!({"t":"home_metadata"}),
+ _=>return None};
+ if k!="queue"{self.counter=self.counter.checked_add(1)?;cmd["n"]=self.counter.into();if k=="home_metadata"{self.feed_pending=Some(self.counter);}}
  Some(json!({"out":BASE64.encode(self.cipher.as_mut()?.seal(&frame(&cmd))),"events":[]}))
  }
 }
@@ -209,10 +241,31 @@ use super::*;
   let res=c.feed(&reply).unwrap();assert_eq!(res["events"][0]["t"],"connected");
   let mut raw=output(res);let mut plainbytes=vec![];tv_cipher.open(&mut raw,&mut plainbytes).unwrap();
   let l=u32::from_be_bytes(plainbytes[..4].try_into().unwrap())as usize;let hello:Value=serde_json::from_slice(&plainbytes[4..4+l]).unwrap();
-  assert_eq!(hello["caps"],json!(["remote","speed"]));assert_eq!(plain(&plainbytes[4+l..])["t"],"queue");
+  assert_eq!(hello["caps"],json!(["remote","speed",FEED_CAP]));assert_eq!(plain(&plainbytes[4+l..])["t"],"queue");
   let queue=tv_cipher.seal(&frame(&json!({"t":"queue","queue":1,"first":2,"items":[{"id":"fixture","title":"Synthetic","artists":[]}]})));
   let r=c.feed(&queue).unwrap();assert_eq!(r["events"][0]["items"][0]["id"],"fixture");
   let mut raw=output(c.command(json!({"k":"jump","index":2,"id":"fixture"})).unwrap());let mut bytes=vec![];tv_cipher.open(&mut raw,&mut bytes).unwrap();
   let jump=plain(&bytes);assert_eq!(jump["k"],"jump");assert_eq!(jump["index"],2);assert_eq!(jump["id"],"fixture");
+ }
+}
+
+#[cfg(test)]mod feed_tests{
+ use super::*;
+ fn fixture(n:u64)->Value{json!({"t":"home_metadata","n":n,"status":"ok","revision":"opaque","shelves":[{"title":"Fixture","kind":"songs","rows":4,"items":[{"title":"Label","artist":"Artist","album":"Album"}]}]})}
+ #[test]fn read_only_metadata_scope_and_bounds(){
+  assert!(checked_feed(&fixture(1),1).is_some());assert!(checked_feed(&fixture(2),1).is_none());
+  let mut bad=fixture(1);bad["shelves"][0]["items"][0]["url"]="https://invalid.example".into();assert!(checked_feed(&bad,1).is_none());
+  let mut bad=fixture(1);bad["shelves"][0]["items"][0]["title"]="x".repeat(257).into();assert!(checked_feed(&bad,1).is_none());
+  let denied=json!({"t":"home_metadata","n":1,"status":"logged_out"});assert_eq!(checked_feed(&denied,1).unwrap()["shelves"],json!([]));
+ }
+ #[test]fn encrypted_feed_cap_and_invalidation(){
+  let mut c=Client::new(json!({"phone":"0011223344556677","code":"123456"})).unwrap();c.phase=Phase::Ready;c.preamble=true;c.cipher=Some(Cipher::with([1;32],[2;32]));
+  assert!(c.command(json!({"k":"home_metadata"})).is_none());
+  c.feed_cap=true;let mut tv=Cipher::with([2;32],[1;32]);
+  let mut raw=dec(&c.command(json!({"k":"home_metadata"})).unwrap(),"out",1,1024).unwrap();let mut plain=vec![];tv.open(&mut raw,&mut plain).unwrap();
+  let req:Value=serde_json::from_slice(&plain[4..]).unwrap();assert_eq!(req["t"],"home_metadata");assert_eq!(req["n"],1);
+  let event=c.feed(&tv.seal(&frame(&fixture(1)))).unwrap();assert_eq!(event["events"][0]["shelves"][0]["items"][0]["title"],"Label");
+  let _=c.command(json!({"k":"home_metadata"}));let event=c.feed(&tv.seal(&frame(&json!({"t":"home_metadata_invalidated"})))).unwrap();assert_eq!(event["events"][0]["t"],"home_metadata_invalidated");
+  let stale=c.feed(&tv.seal(&frame(&fixture(2)))).unwrap();assert_eq!(stale["events"],json!([]));
  }
 }

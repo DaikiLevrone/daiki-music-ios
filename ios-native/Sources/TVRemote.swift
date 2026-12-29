@@ -34,6 +34,9 @@ struct TVRemoteTrack:Identifiable {let id:String;let title:String;let artist:Str
  @Published var duration=0.0
  @Published var queue:[TVRemoteTrack]=[]
  @Published var saved=TVPairStore.load() != nil
+ @Published private(set) var feed=TVFeedSession()
+ @Published private(set) var feedCap=false
+ private var feedExpiry:Task<Void,Never>?
  private var browser:NWBrowser?
  private var connection:NWConnection?
  private var core:UnsafeMutableRawPointer?
@@ -54,6 +57,15 @@ struct TVRemoteTrack:Identifiable {let id:String;let title:String;let artist:Str
   b.start(queue:work)
  }
  func stop(){disconnect();browser?.cancel();browser=nil}
+ func leaveRemotePage(){if !feed.enabled{stop()}}
+ func setFeedEnabled(_ enabled:Bool){feed.setEnabled(enabled);feedExpiry?.cancel();if enabled{refreshFeed()}}
+ func refreshFeed(){guard connected,feedCap,feed.enabled else{return};process(["op":"command","k":"home_metadata"])}
+ func clearFeedForAccountChange(){feed.setEnabled(false);feedExpiry?.cancel()}
+ func suspendFeed(){if feed.enabled{feed.setEnabled(false);stop()}}
+ private func receiveFeed(_ e:[String:Any]){
+  feed.receive(e,now:Date());feedExpiry?.cancel()
+  feedExpiry=Task{[weak self] in try? await Task.sleep(nanoseconds:60_000_000_000);guard !Task.isCancelled,let self else{return};self.feed.expire(now:Date())}
+ }
  func forget(){disconnect();TVPairStore.forget();saved=false;status="Vinculaci?n eliminada del iPhone"}
  func connect(_ endpoint:NWEndpoint,code:String?){
   disconnect();self.endpoint=endpoint
@@ -73,7 +85,7 @@ struct TVRemoteTrack:Identifiable {let id:String;let title:String;let artist:Str
   deadline=Task{[weak self] in try? await Task.sleep(nanoseconds:15_000_000_000);guard !Task.isCancelled,let self,self.revision==token,!self.connected else{return};self.fail("La vinculaci?n o conexi?n no se confirm?")}
  }
  func disconnect(){
-  revision=UUID();deadline?.cancel();deadline=nil;connection?.cancel();connection=nil
+  revision=UUID();deadline?.cancel();deadline=nil;connection?.cancel();connection=nil;feed.setEnabled(false);feedCap=false;feedExpiry?.cancel()
   if let core {aeri_link_free(core)};core=nil;connected=false;queue=[];queueRevision="";title="Sin reproducci?n";artist="";playing=false;elapsed=0;duration=0
  }
  private func fail(_ reason:String){disconnect();status=reason}
@@ -101,7 +113,9 @@ struct TVRemoteTrack:Identifiable {let id:String;let title:String;let artist:Str
   case "paired":
    guard let desktop=e["desktop"] as? String,let key=e["key"] as? String,let endpoint,TVPairStore.save(TVPair(phone:pairPhone,desktop:desktop,key:key))else{fail("No se guard? la vinculaci?n");return}
    saved=true;connect(endpoint,code:nil)
-  case "connected":connected=true;deadline?.cancel();status="Conectado a \(e["name"] as? String ?? "Apple TV")"
+  case "connected":connected=true;deadline?.cancel();status="Conectado a \(e["name"] as? String ?? "Apple TV")";feedCap=e["feedMeta"] as? Bool ?? false
+  case "home_metadata":receiveFeed(e)
+  case "home_metadata_invalidated":feed.invalidate();feedExpiry?.cancel()
   case "state":
    let t=e["track"] as? [String:Any];title=t?["title"] as? String ?? "Sin reproducci?n"
    artist=(t?["artists"] as? [[String:Any]] ?? []).compactMap{$0["name"] as? String}.joined(separator:", ")
@@ -128,7 +142,7 @@ struct TVRemoteTrack:Identifiable {let id:String;let title:String;let artist:Str
  func position(at now:Date)->Double{min(duration,max(0,elapsed+(playing ? max(0,now.timeIntervalSince(lastTick)):0)))}
 }
 struct TVRemotePage:View {
- @StateObject private var model=TVRemoteModel()
+ @EnvironmentObject private var model:TVRemoteModel
  @State private var selection:NWEndpoint?
  @State private var code=""
  @State private var slider:Double?
@@ -151,7 +165,12 @@ struct TVRemotePage:View {
     }
    }
    if model.connected{Section("Cola del Apple TV"){ForEach(model.queue.indices,id:\.self){index in let track=model.queue[index];Button{model.command("jump",index:track.index,id:track.id)}label:{VStack(alignment:.leading){Text(track.title);Text(track.artist).font(.caption).foregroundStyle(.secondary)}}}}}
+   if model.connected && model.feedCap{Section("Recomendaciones del Apple TV"){
+    Toggle("Mostrar en Inicio",isOn:Binding(get:{model.feed.enabled},set:{model.setFeedEnabled($0)}))
+    Text("El Apple TV debe permitir este iPhone. Solo metadatos, sin audio ni acceso a la cuenta.").font(.footnote)
+    if model.feed.enabled{Button("Actualizar recomendaciones"){model.refreshFeed()}}
+   }}
    if model.saved{Button("Olvidar vinculaci?n",role:.destructive){model.forget()}}
   }.navigationTitle("Control Apple TV").toolbar{ToolbarItem(placement:.confirmationAction){Button("Listo"){dismiss()}}}
- }.onAppear{model.discover()}.onDisappear{model.stop()}}
+ }.onAppear{model.discover()}.onDisappear{model.leaveRemotePage()}}
 }

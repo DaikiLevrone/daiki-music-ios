@@ -198,13 +198,15 @@ struct ReferenceFeedShelf:View{
 struct HomePage:View{
     @EnvironmentObject var library:MusicLibrary
     @EnvironmentObject var account:GoogleAccount
+    @EnvironmentObject var tvRemote:TVRemoteModel
     @State private var settings=false
     var body:some View{
         NavigationStack{
             GeometryReader{geo in
             ScrollView{
                 VStack(alignment:.leading,spacing:23){
-                    if library.all.isEmpty{
+                    if tvRemote.feed.enabled{TVFeedReadOnlyView(feed:tvRemote.feed,width:geo.size.width)}
+                    if library.all.isEmpty && !tvRemote.feed.enabled{
                         ContentUnavailableView("Tu música, a tu manera",systemImage:"music.note.list",description:Text("Conecta tu cuenta o importa tus archivos de audio.")).padding(.top,45)
                         Button{settings=true}label:{Label("Configurar cuenta",systemImage:"person.crop.circle").font(.headline)}
                             .buttonStyle(.borderedProminent).tint(accent).frame(maxWidth:.infinity)
@@ -229,7 +231,7 @@ struct HomePage:View{
             }.navigationTitle("Inicio").navigationBarTitleDisplayMode(.large)
                 .toolbar{ToolbarItem(placement:.topBarTrailing){Button{settings=true}label:{Image(systemName:"person.crop.circle").font(.title3)}}}
                 .sheet(isPresented:$settings){AccountPage()}
-                .refreshable{await account.restore()}
+                .refreshable{await account.restore();tvRemote.refreshFeed()}
         }
     }
 }
@@ -858,6 +860,8 @@ struct LyricsView:View{
     @StateObject private var library:MusicLibrary
     @StateObject private var player:MusicPlayer
     @StateObject private var account:GoogleAccount
+    @StateObject private var tvRemote=TVRemoteModel()
+    @Environment(\.scenePhase) private var phase
     init(){
         let l=MusicLibrary();let p=MusicPlayer(library:l)
         #if DEBUG && targetEnvironment(simulator)
@@ -865,5 +869,5 @@ struct LyricsView:View{
         #endif
         _library=StateObject(wrappedValue:l);_player=StateObject(wrappedValue:p);_account=StateObject(wrappedValue:GoogleAccount(library:l))
     }
-    var body:some Scene{WindowGroup{RootView().environmentObject(library).environmentObject(player).environmentObject(account)}}
+    var body:some Scene{WindowGroup{RootView().environmentObject(library).environmentObject(player).environmentObject(account).environmentObject(tvRemote).onChange(of:phase){_,value in if value == .background{tvRemote.suspendFeed()}}.onChange(of:library.accountName){_,_ in tvRemote.clearFeedForAccountChange()}}}
 }
