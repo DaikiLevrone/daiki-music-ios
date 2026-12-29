@@ -1,14 +1,6 @@
 name: Daiki Music iOS V8 Aeri queue core and native playback
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/ios-native-v8.yml"
-      - "ios-native/Sources/**"
-      - "ios-native/Tests/**"
-      - "ios-native/Info.plist"
-      - "ios-native/project.yml"
 permissions:
   contents: read
 jobs:
@@ -21,6 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: 51de8dbd53ce417896a44f916f69334bb72d4899
           persist-credentials: false
       - name: Select known iOS 26.2 ARM runtime and boot fresh simulator
         timeout-minutes: 12

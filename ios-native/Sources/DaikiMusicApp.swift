@@ -31,7 +31,7 @@ struct Artwork: View {
             }
         }.frame(width:side,height:height ?? side).clipped().clipShape(RoundedRectangle(cornerRadius:rounded ? 9:0))
         .task(id:track.id){
-            image=nil;guard let url=library.imageURL(track)else{return}
+            image=nil;if let item=library.resolvedTrack(track),let local=library.deviceArtwork(item,side:side*2){image=local;return};guard let url=library.imageURL(track)else{return}
             if let hit=Self.cache.object(forKey:url as NSURL){image=hit;return}
             let data:Data?=url.isFileURL ? (try? Data(contentsOf:url)) : (url.scheme=="https" ? (try? await URLSession.shared.data(from:url).0) : nil)
             if !Task.isCancelled,let data,let decoded=UIImage(data:data){Self.cache.setObject(decoded,forKey:url as NSURL);image=decoded}
@@ -64,7 +64,7 @@ struct TrackRow:View{
                     Text(track.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                if library.resolvedTrack(track) == nil {Image(systemName:"link.badge.plus").font(.subheadline).foregroundStyle(.tertiary)}
+                if library.resolvedTrack(track) == nil {Image(systemName:"music.note").font(.subheadline).foregroundStyle(.tertiary)}
             }.contentShape(Rectangle())
         }.buttonStyle(.plain)
         .contextMenu{
@@ -73,7 +73,7 @@ struct TrackRow:View{
                 Button("Reproducir siguiente",systemImage:"text.insert"){player.enqueue(track,next:true)}
                 Button("Añadir a la cola",systemImage:"text.append"){player.enqueue(track)}
             }
-            if library.resolvedTrack(track) == nil {Button("Vincular fuente de audio",systemImage:"link.badge.plus"){player.play(track,in:context)}}
+            if library.resolvedTrack(track) == nil {Button("Vincular fuente de audio",systemImage:"link.badge.plus"){player.linkSource(track,in:context)}}
         }
     }
 }
@@ -290,7 +290,7 @@ struct CollectionReferencePage:View{
                                 Menu{
                                     Button("Favorito",systemImage:"star"){library.toggleFavorite(t)}
                                     if library.resolvedTrack(t) != nil{Button("Reproducir siguiente",systemImage:"text.insert"){player.enqueue(t,next:true)};Button("Añadir a la cola",systemImage:"text.append"){player.enqueue(t)}}
-                                    if library.resolvedTrack(t) == nil{Button("Vincular fuente",systemImage:"link.badge.plus"){player.play(t,in:tracks)}}
+                                    if library.resolvedTrack(t) == nil{Button("Vincular fuente",systemImage:"link.badge.plus"){player.linkSource(t,in:tracks)}}
                                 }label:{Image(systemName:"ellipsis").frame(width:32,height:34)}
                             }
                             Divider().overlay(.white.opacity(0.09)).padding(.leading,34)
@@ -415,8 +415,9 @@ struct LibraryPage:View{
                     }
                 }
                 Section("Archivos de audio"){
-                    ForEach(library.local){t in TrackRow(track:t,context:library.local)}
-                    Button("Importar audio",systemImage:"plus"){importer=true}
+                    ForEach(library.localAudio){t in TrackRow(track:t,context:library.localAudio)}
+                    Button("Importar archivos o carpeta",systemImage:"plus"){importer=true}
+                    Button("Conectar biblioteca del iPhone",systemImage:"music.note.house"){Task{await library.connectDeviceLibrary()}}
                     Button("Añadir URL de audio autorizada",systemImage:"link"){addURL=true}
                 }
             }.listStyle(.plain).navigationTitle("Biblioteca").navigationBarTitleDisplayMode(.large)
@@ -445,8 +446,8 @@ struct LibraryPage:View{
                     Button("Guardar"){if let url=URL(string:urlText){library.addAuthorizedURL(title:urlTitle,artist:urlArtist,url:url);addURL=false;urlTitle="";urlArtist="";urlText=""}}
                     .disabled(urlTitle.isEmpty || !urlText.hasPrefix("https://"))
                 }.navigationTitle("Fuente de audio").toolbar{ToolbarItem(placement:.cancellationAction){Button("Cancelar"){addURL=false}}}}}
-                .fileImporter(isPresented:$importer,allowedContentTypes:[.audio],allowsMultipleSelection:true){result in
-                    switch result {case .success(let urls):Task{for url in urls{await library.importAudio(url)}}
+                .fileImporter(isPresented:$importer,allowedContentTypes:[.audio,.folder],allowsMultipleSelection:true){result in
+                    switch result {case .success(let urls):Task{await library.importAuthorizedSelection(urls)}
                     case .failure(let error):library.error=error.localizedDescription}
                 }
         }
@@ -539,7 +540,11 @@ struct AccountPage:View{
                 Button("Seleccionar home.json autorizado",systemImage:"folder"){importFeed=true}
                 Text("Lee las secciones originales en su orden. No solicita contraseñas ni cookies. La API oficial de Google no expone el FYP de YouTube Music.").font(.footnote)
             }
-            Section("Fuentes de música"){Text("La cuenta oficial de Google sincroniza la biblioteca. Para reproducción nativa importa archivos o utiliza una fuente autorizada compatible con AVPlayer. Los títulos sin audio asociado permiten vincular un archivo o fuente autorizada dentro de Daiki Music.").font(.footnote)}
+            Section("Audio del dispositivo"){
+                Button("Conectar biblioteca de música del iPhone",systemImage:"music.note.house"){Task{await library.connectDeviceLibrary()}}
+                Text(library.deviceAudioStatus).font(.footnote)
+                Text("Las canciones de tu catálogo se enlazan automáticamente cuando existe audio autorizado en tu biblioteca local. No se vuelve a pedir un archivo para cada canción.").font(.footnote)
+            }
         }.fileImporter(isPresented:$importFeed,allowedContentTypes:[.json]){result in if case .success(let url)=result{library.importOriginalHome(url)}}.navigationTitle("Cuenta").toolbar{ToolbarItem(placement:.confirmationAction){Button("Listo"){dismiss()}}}
     }}
 }
@@ -635,7 +640,7 @@ struct RootView:View{
             #if DEBUG && targetEnvironment(simulator)
             if let route=ProcessInfo.processInfo.environment["DAIKI_PREVIEW"] {
                 try? await Task.sleep(for:.seconds(1.5))
-                switch route {case "new":selection = .new;case "radio":selection = .radio;case "library":selection = .library;case "search":selection = .search;case "player","lyrics","queue":nowPlaying=true;case "account":previewAccount=true;case "source":player.play(MediaTrack(id:"preview-source",title:"Example track",artist:"Example artist",source:.youtubeMetadata));case "artist","album":previewDetailKind=route;previewDetail=true;default:break}
+                switch route {case "new":selection = .new;case "radio":selection = .radio;case "library":selection = .library;case "search":selection = .search;case "player","lyrics","queue":nowPlaying=true;case "account":previewAccount=true;case "source":player.linkSource(MediaTrack(id:"preview-source",title:"Example track",artist:"Example artist",source:.youtubeMetadata));case "artist","album":previewDetailKind=route;previewDetail=true;default:break}
                 return
             }
             #endif
@@ -647,6 +652,14 @@ struct RootView:View{
             NavigationStack{
                 if previewDetailKind=="artist"{ArtistReferencePage(name:"Artista de prueba",tracks:library.local)}
                 else{CollectionReferencePage(name:"Álbum de prueba",tracks:library.local,byline:"Metadatos de prueba")}
+            }
+        }
+        .overlay(alignment:.top){
+            if let notice=player.notice {
+                Text(notice).font(.footnote.weight(.medium)).multilineTextAlignment(.center)
+                    .padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:16))
+                    .padding(.horizontal,20).padding(.top,8).allowsHitTesting(false)
+                    .accessibilityLabel(notice)
             }
         }
         .alert("Daiki Music",isPresented:Binding(get:{player.error != nil || library.error != nil},set:{if !$0{player.error=nil;library.error=nil}})){Button("Aceptar"){player.error=nil;library.error=nil}}message:{Text(player.error ?? library.error ?? "")}

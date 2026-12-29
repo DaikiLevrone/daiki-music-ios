@@ -1,8 +1,10 @@
 import Foundation
 import AVFoundation
 import Combine
+import MediaPlayer
+import UIKit
 
-enum TrackSource: String, Codable, Hashable { case file, authorizedURL, youtubeMetadata }
+enum TrackSource: String, Codable, Hashable { case file, authorizedURL, deviceLibrary, youtubeMetadata }
 struct MediaTrack: Identifiable, Codable, Hashable {
     var id: String
     var title: String
@@ -15,8 +17,9 @@ struct MediaTrack: Identifiable, Codable, Hashable {
     var fileName: String? = nil
     var streamURL: URL? = nil
     var externalURL: URL? = nil
+    var devicePersistentID: UInt64? = nil
     var searchableText: String { "\(title) \(artist) \(album)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current) }
-    var canPlay: Bool { source != .youtubeMetadata && (fileName != nil || streamURL?.scheme == "https") }
+    var canPlay: Bool { source == .deviceLibrary ? devicePersistentID != nil : source != .youtubeMetadata && (fileName != nil || streamURL?.scheme == "https") }
 }
 struct MusicPlaylist: Identifiable, Codable, Hashable {
     var id: String; var name: String; var tracks: [MediaTrack]
@@ -71,7 +74,57 @@ enum MusicMath {
     }
 }
 @MainActor final class MusicLibrary: ObservableObject {
-    @Published private(set) var local: [MediaTrack] = []
+    @Published private(set) var local: [MediaTrack] = [] {didSet{sourceIndex=nil;sourceByID=nil}}
+    @Published private(set) var deviceTracks: [MediaTrack] = [] {didSet{sourceIndex=nil;sourceByID=nil}}
+    @Published private(set) var deviceAudioStatus = "Biblioteca del iPhone no conectada"
+    private var sourceIndex:[String:[MediaTrack]]?
+    private var sourceByID:[String:MediaTrack]?
+    private func ensureSourceIndex(){
+        if sourceIndex==nil{
+            let tracks=localAudio
+            sourceIndex=Dictionary(grouping:tracks,by:LocalAudioResolver.key)
+            var ids:[String:MediaTrack]=[:]
+            for t in tracks where ids[t.id]==nil {ids[t.id]=t}
+            sourceByID=ids
+        }
+    }
+    private var deviceItems: [UInt64: MPMediaItem] = [:]
+    private var deviceURLs: [UInt64: URL] = [:]
+    var localAudio: [MediaTrack] { local + deviceTracks }
+    var canRequestDeviceLibrary:Bool { MPMediaLibrary.authorizationStatus() == .notDetermined }
+    func connectDeviceLibrary() async {
+        let status=MPMediaLibrary.authorizationStatus()
+        if status == .notDetermined {
+            _ = await withCheckedContinuation { (c:CheckedContinuation<MPMediaLibraryAuthorizationStatus,Never>) in
+                MPMediaLibrary.requestAuthorization { c.resume(returning:$0) }
+            }
+        }
+        refreshDeviceLibrary()
+    }
+    func refreshDeviceLibrary() {
+        guard MPMediaLibrary.authorizationStatus() == .authorized else {
+            deviceTracks=[];deviceItems=[:];deviceURLs=[:]
+            deviceAudioStatus="Sin permiso para acceder a la biblioteca local del iPhone"
+            return
+        }
+        var items:[UInt64:MPMediaItem]=[:];var urls:[UInt64:URL]=[:];var tracks:[MediaTrack]=[]
+        for item in MPMediaQuery.songs().items ?? [] {
+            guard !item.isCloudItem,!item.hasProtectedAsset,let url=item.assetURL,
+                  url.isFileURL || url.scheme == "ipod-library",
+                  let title=item.title,!title.isEmpty else {continue}
+            let id=item.persistentID
+            guard items[id]==nil else{continue}
+            items[id]=item;urls[id]=url
+            tracks.append(MediaTrack(id:"device:"+String(id),title:title,artist:item.artist ?? "",album:item.albumTitle ?? "",
+                                     duration:item.playbackDuration,source:.deviceLibrary,devicePersistentID:id))
+        }
+        deviceItems=items;deviceURLs=urls;deviceTracks=tracks
+        deviceAudioStatus=tracks.isEmpty ? "No se encontraron archivos de audio locales compatibles" : "\(tracks.count) canciones locales disponibles"
+    }
+    func deviceArtwork(_ t:MediaTrack,side:CGFloat=500)->UIImage? {
+        guard MPMediaLibrary.authorizationStatus() == .authorized,let id=t.devicePersistentID else{return nil}
+        return deviceItems[id]?.artwork?.image(at:CGSize(width:side,height:side))
+    }
     @Published private(set) var playlists: [MusicPlaylist] = []
     @Published private(set) var favorites: Set<String> = []
     @Published private(set) var history: [String] = []
@@ -88,6 +141,7 @@ enum MusicMath {
         }
         if let data=try? Data(contentsOf:folder.appendingPathComponent("authorized-home-metadata.json")),
            let shelves=try? JSONDecoder().decode([OriginalShelf].self,from:data){originalHome=shelves}
+        if MPMediaLibrary.authorizationStatus() == .authorized {refreshDeviceLibrary()}
     }
     func save() {
         let p = Persisted(tracks: local, favorites: favorites, history: history, lyrics: lyrics)
@@ -96,7 +150,7 @@ enum MusicMath {
     func replaceAccount(name: String, lists: [MusicPlaylist]) { accountName=name; playlists=lists }
     func clearAccount() { accountName=""; playlists=[]; originalHome=[]; try? FileManager.default.removeItem(at:folder.appendingPathComponent("authorized-home-metadata.json")) }
     var all: [MediaTrack] {
-        var seen = Set<String>(); return (local + playlists.flatMap(\.tracks)).filter { seen.insert($0.id).inserted }
+        var seen = Set<String>(); return (localAudio + playlists.flatMap(\.tracks)).filter { seen.insert($0.id).inserted }
     }
     func recentTracks() -> [MediaTrack] { let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id,$0) }); return history.compactMap { byID[$0] } }
     @Published private(set) var originalHome: [OriginalShelf] = []
@@ -164,16 +218,29 @@ enum MusicMath {
         do { let lrc=try String(contentsOf:url,encoding:.utf8); let cues=TimedLyrics.parse(lrc); if cues.isEmpty { error="El archivo no contiene marcas de tiempo LRC.";return }; lyrics[track.id]=cues;save() } catch { self.error=error.localizedDescription }
     }
     func resolvedTrack(_ track: MediaTrack) -> MediaTrack? {
-        if let saved = local.first(where: { $0.id == track.id && $0.canPlay }), audioURL(saved) != nil { return saved }
+        ensureSourceIndex()
+        if let saved=sourceByID?[track.id],saved.canPlay,audioURL(saved) != nil{return saved}
         if track.canPlay && audioURL(track) != nil { return track }
-        let key: (MediaTrack)->String = { item in
-            (item.title+"|"+item.artist).folding(options:[.diacriticInsensitive,.caseInsensitive],locale:.current).trimmingCharacters(in:.whitespacesAndNewlines)
-        }
-        let matches=local.filter{$0.canPlay && audioURL($0) != nil && key($0)==key(track)}
-        guard matches.count==1,let match=matches.first else{return nil}
+        guard let match=LocalAudioResolver.match(track,in:sourceIndex?[LocalAudioResolver.key(track)] ?? [],available:{self.audioURL($0) != nil}) else{return nil}
         var linked=track;linked.source=match.source;linked.fileName=match.fileName;linked.streamURL=match.streamURL
-        linked.artworkFile=match.artworkFile;linked.duration=match.duration ?? track.duration
+        linked.devicePersistentID=match.devicePersistentID;linked.artworkFile=match.artworkFile
+        linked.duration=match.duration ?? track.duration
         return linked
+    }
+    func importAuthorizedSelection(_ urls:[URL]) async {
+        let allowed:Set<String>=["mp3","m4a","aac","wav","aiff","aif","flac","caf","alac","mp4"]
+        for url in urls {
+            let isDir=(try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true
+            if !isDir {await importAudio(url);continue}
+            let scoped=url.startAccessingSecurityScopedResource()
+            defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+            if let enumerator=FileManager.default.enumerator(at:url,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles,.skipsPackageDescendants]){
+                for case let f as URL in enumerator where allowed.contains(f.pathExtension.lowercased()) {
+                    guard (try? f.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true else{continue}
+                    await importAudio(f)
+                }
+            }
+        }
     }
     static func isDirectAudioURL(_ url:URL) -> Bool {
         guard url.scheme?.lowercased() == "https", let host=url.host?.lowercased(), !host.isEmpty,
@@ -186,7 +253,7 @@ enum MusicMath {
             error = "Introduce una URL HTTPS de audio que tengas autorización para reproducir."; return nil
         }
         var linked=track
-        linked.source = .authorizedURL; linked.streamURL = url; linked.fileName = nil
+        linked.source = .authorizedURL; linked.streamURL = url; linked.fileName = nil; linked.devicePersistentID=nil
         local.removeAll { $0.id == linked.id }; local.insert(linked, at:0); save()
         return linked
     }
@@ -201,7 +268,7 @@ enum MusicMath {
                 try? FileManager.default.removeItem(at:target);error="El archivo no es un audio compatible.";return nil
             }
             let duration=try await asset.load(.duration).seconds
-            var linked=track;linked.source = .file;linked.fileName = file;linked.streamURL=nil
+            var linked=track;linked.source = .file;linked.fileName = file;linked.streamURL=nil;linked.devicePersistentID=nil
             linked.duration=duration.isFinite ? duration : nil
             local.removeAll { $0.id == linked.id };local.insert(linked,at:0);save()
             return linked
@@ -209,6 +276,10 @@ enum MusicMath {
     }
     func audioURL(_ t: MediaTrack) -> URL? {
         guard t.canPlay else { return nil }
+        if t.source == .deviceLibrary {
+            guard MPMediaLibrary.authorizationStatus() == .authorized,let id=t.devicePersistentID else{return nil}
+            return deviceURLs[id]
+        }
         if let f=t.fileName, !f.contains("/"), !f.contains("..") { let url=folder.appendingPathComponent(f); return FileManager.default.fileExists(atPath:url.path) ? url : nil }
         return t.streamURL.flatMap{Self.isDirectAudioURL($0) ? $0 : nil}
     }

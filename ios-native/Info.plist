@@ -21,7 +21,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>8</string>
+	<string>9</string>
 	<key>GoogleClientID</key>
 	<string>781722745804-o0cvklpmnhh02nlgd318iek66g2pej02.apps.googleusercontent.com</string>
 	<key>LSRequiresIPhoneOS</key>
@@ -58,5 +58,7 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Daiki Music utiliza tus archivos musicales locales autorizados para resolver y reproducir canciones de tu biblioteca.</string>
 </dict>
 </plist>

@@ -16,6 +16,20 @@ import Foundation
     @Published var repeatMode = 0
     @Published var shuffle = false
     @Published var error: String?
+    @Published private(set) var notice:String?
+    private var noticeTask:Task<Void,Never>?
+    private var sourceRequest=UUID()
+    private let allowMediaLibraryPrompt:Bool
+    private func showNotice(_ message:String){
+        notice=message;noticeTask?.cancel()
+        noticeTask=Task{[weak self] in
+            try? await Task.sleep(for:.seconds(4))
+            if !Task.isCancelled{self?.notice=nil}
+        }
+    }
+    func linkSource(_ track:MediaTrack,in items:[MediaTrack]?=nil){
+        requestedContext=items;requestedSource=track
+    }
     @Published var requestedSource: MediaTrack?
     private var requestedContext: [MediaTrack]?
     func completeSource(_ linked: MediaTrack) {
@@ -57,8 +71,8 @@ import Foundation
     private var generation=UUID()
     private var counted=false
     private var scrubbing=false
-    init(library: MusicLibrary){
-        self.library=library
+    init(library: MusicLibrary,allowMediaLibraryPrompt:Bool=true){
+        self.library=library;self.allowMediaLibraryPrompt=allowMediaLibraryPrompt
         engine.allowsExternalPlayback=true
         engine.automaticallyWaitsToMinimizeStalling=true
         tick=engine.addPeriodicTimeObserver(forInterval:CMTime(seconds:0.10,preferredTimescale:600),queue:.main){[weak self] t in
@@ -87,8 +101,21 @@ import Foundation
         try AVAudioSession.sharedInstance().setActive(true)
     }
     func play(_ track: MediaTrack, in items: [MediaTrack]?=nil){
-        guard let playable=library.resolvedTrack(track),let url=library.audioURL(playable) else {
-            requestedContext=items;requestedSource=track;return
+        sourceRequest=UUID();let request=sourceRequest
+        if library.resolvedTrack(track)==nil,allowMediaLibraryPrompt,library.canRequestDeviceLibrary {
+            Task{[weak self] in
+                guard let self else{return}
+                await self.library.connectDeviceLibrary()
+                guard self.sourceRequest==request else{return}
+                self.playResolved(track,in:items)
+            }
+            return
+        }
+        playResolved(track,in:items)
+    }
+    private func playResolved(_ track:MediaTrack,in items:[MediaTrack]?){
+        guard let playable=library.resolvedTrack(track),let url=library.audioURL(playable)else{
+            showNotice("No se encontró audio autorizado para esta canción en tu biblioteca.");return
         }
         requestedSource=nil;requestedContext=nil
         if let items {
@@ -104,7 +131,7 @@ import Foundation
     private func load(_ t:MediaTrack,url:URL){
         do{try activateAudio()}catch{self.error=error.localizedDescription;return}
         generation=UUID();let g=generation
-        resumePosition=nil;current=t;elapsed=0;duration=t.duration ?? 0;currentArtwork=nil;counted=false;buffering=true
+        resumePosition=nil;current=t;elapsed=0;duration=t.duration ?? 0;currentArtwork=library.deviceArtwork(t);counted=false;buffering=true
         let item=AVPlayerItem(url:url);item.preferredForwardBufferDuration=5
         itemStatus=item.observe(\.status,options:[.new]){[weak self] value,_ in
             let failed=value.status == .failed;let message=value.error?.localizedDescription
@@ -112,7 +139,7 @@ import Foundation
         }
         engine.replaceCurrentItem(with:item);engine.play();stateChanged()
         artworkTask?.cancel()
-        if let a=library.imageURL(t){
+        if currentArtwork==nil,let a=library.imageURL(t){
             artworkTask=Task{[weak self] in
                 let data:Data?
                 if a.isFileURL{data=try? Data(contentsOf:a)}else if a.scheme=="https"{data=try? await URLSession.shared.data(from:a).0}else{data=nil}
@@ -157,7 +184,7 @@ import Foundation
     }
     func jump(_ i:Int){
         guard core.entries.indices.contains(i)else{return}
-        if library.resolvedTrack(core.entries[i].track)==nil{requestedSource=core.entries[i].track;requestedContext=queue;return}
+        if library.resolvedTrack(core.entries[i].track)==nil{play(core.entries[i].track,in:queue);return}
         if core.jump(i){syncCore();playCurrent()}
     }
     func enqueue(_ t:MediaTrack,next:Bool=false){
