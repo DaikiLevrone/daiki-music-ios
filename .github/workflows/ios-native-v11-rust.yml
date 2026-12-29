@@ -65,6 +65,10 @@ jobs:
           cargo build --manifest-path rust-core/Cargo.toml --release --target aarch64-apple-ios
           cargo build --manifest-path rust-core/Cargo.toml --release --target aarch64-apple-ios-sim
           xcrun lipo rust-core/target/aarch64-apple-ios/release/libaeri_mobile_core.a -verify_arch arm64
+          xcrun nm -gU rust-core/target/aarch64-apple-ios/release/libaeri_mobile_core.a > "$RUNNER_TEMP/aeri-rust-symbols.txt"
+          for symbol in aeri_core_abi_version aeri_queue_apply aeri_clock_position aeri_seek_position; do
+            grep -E "T _$symbol$" "$RUNNER_TEMP/aeri-rust-symbols.txt"
+          done
       - name: Prepare native project
         shell: bash
         run: |
@@ -101,11 +105,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild archive -project DaikiMusic.xcodeproj -scheme DaikiMusic -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/DaikiMusic.xcarchive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+          xcodebuild archive -project DaikiMusic.xcodeproj -scheme DaikiMusic -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/DaikiMusic.xcarchive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO STRIP_INSTALLED_PRODUCT=NO COPY_PHASE_STRIP=NO LD_GENERATE_MAP_FILE=YES "LD_MAP_FILE_PATH=$RUNNER_TEMP/DaikiMusic-link.map"
           app="$RUNNER_TEMP/DaikiMusic.xcarchive/Products/Applications/DaikiMusic.app"
           test -s "$app/DaikiMusic"
           xcrun lipo "$app/DaikiMusic" -verify_arch arm64
           xcrun vtool -show-build "$app/DaikiMusic" | grep -w IOS
+          xcrun nm "$app/DaikiMusic" > "$RUNNER_TEMP/aeri-device-symbols.txt"
+          for symbol in aeri_core_abi_version aeri_queue_apply aeri_clock_position aeri_seek_position; do
+            grep -E " [tT] _$symbol$" "$RUNNER_TEMP/aeri-device-symbols.txt" || grep -E "_$symbol$" "$RUNNER_TEMP/DaikiMusic-link.map"
+          done
+          xcrun otool -L "$app/DaikiMusic" | tee "$RUNNER_TEMP/daiki-libraries.txt"
+          ! grep -i 'MusicKit\|SpotifySDK\|YouTubePlayer' "$RUNNER_TEMP/daiki-libraries.txt"
           python3 - "$app/Info.plist" <<'PY'
           import plistlib,sys
           p=plistlib.load(open(sys.argv[1],"rb"))
