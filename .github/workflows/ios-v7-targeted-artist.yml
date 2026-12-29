@@ -1,0 +1,121 @@
+name: Daiki Music iOS V7 targeted artist and album QA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/ios-v7-targeted-artist.yml"]
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: macos-15
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: ios-native
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: c67833396e95dcb1cc81d42c1aa16c0612784e26
+          persist-credentials: false
+      - name: Select known iOS 26.2 ARM runtime and boot fresh simulator
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devicetypes
+          python3 - <<'PY'
+          import json, os, subprocess
+          def sim(*args):
+              return subprocess.check_output(["xcrun","simctl",*args],text=True).strip()
+          runtimes=json.loads(sim("list","runtimes","-j"))["runtimes"]
+          runtime=next(r["identifier"] for r in runtimes if r["isAvailable"] and r["version"]=="26.2" and ".iOS-" in r["identifier"])
+          types=json.loads(sim("list","devicetypes","-j"))["devicetypes"]
+          t=next(t["identifier"] for t in types if t["name"]=="iPhone 17 Pro")
+          udid=sim("create","DaikiPreviewV7Artist",t,runtime)
+          subprocess.run(["xcrun","simctl","boot",udid],check=True,timeout=90)
+          subprocess.run(["xcrun","simctl","bootstatus",udid,"-b"],check=True,timeout=480)
+          with open(os.environ["GITHUB_ENV"],"a") as f:f.write("DAIKI_SIM="+udid+"\n")
+          PY
+      - name: Prepare native project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null; then
+            curl -fL --retry 2 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+            echo '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  '"$RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+            unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen-package"
+            XCODEGEN_BIN="$(find "$RUNNER_TEMP/xcodegen-package" -type f -name xcodegen | head -1)"
+            test -x "$XCODEGEN_BIN"
+            export PATH="$(dirname "$XCODEGEN_BIN"):$PATH"
+          fi
+          python3 -m venv "$RUNNER_TEMP/icon-ios"
+          "$RUNNER_TEMP/icon-ios/bin/pip" install Pillow==11.3.0
+          "$RUNNER_TEMP/icon-ios/bin/python" make-assets.py
+          xcodegen generate --spec project.yml
+      - name: Select artist preview from the simulator route
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path("Sources/DaikiMusicApp.swift")
+          s=p.read_text()
+          old='if previewDetailKind=="artist"{ArtistReferencePage'
+          new='if ProcessInfo.processInfo.environment["DAIKI_PREVIEW"]=="artist"{ArtistReferencePage'
+          assert s.count(old)==1
+          p.write_text(s.replace(old,new))
+          PY
+      - name: Build and test native simulator
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild build-for-testing -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$DAIKI_SIM" -derivedDataPath "$RUNNER_TEMP/daiki-preview" CODE_SIGNING_ALLOWED=NO
+          xcodebuild test-without-building -project DaikiMusic.xcodeproj -scheme DaikiMusic -destination "platform=iOS Simulator,id=$DAIKI_SIM" -derivedDataPath "$RUNNER_TEMP/daiki-preview" -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 120 CODE_SIGNING_ALLOWED=NO
+      - name: Capture actual iPhone modules
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          udid="$DAIKI_SIM"
+          xcrun simctl status_bar "$udid" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
+          app="$RUNNER_TEMP/daiki-preview/Build/Products/Debug-iphonesimulator/DaikiMusic.app"
+          test -d "$app"
+          xcrun simctl install "$udid" "$app"
+          mkdir -p screenshots
+          for screen in artist album; do
+            xcrun simctl terminate "$udid" app.daiki.music.ios || true
+            SIMCTL_CHILD_DAIKI_PREVIEW="$screen" xcrun simctl launch --terminate-running-process "$udid" app.daiki.music.ios
+            ok=0
+            for delay in 5 6 10; do
+              sleep "$delay"
+              xcrun simctl io "$udid" screenshot "screenshots/$screen.png"
+              if "$RUNNER_TEMP/icon-ios/bin/python" - "screenshots/$screen.png" <<'PY'
+          import sys
+          from PIL import Image, ImageStat
+          im=Image.open(sys.argv[1]).convert("RGB")
+          stat=ImageStat.Stat(im.resize((100,200)))
+          print("mean", stat.mean, "stddev", stat.stddev)
+          sys.exit(0 if max(stat.mean)>12 and max(stat.stddev)>12 else 1)
+          PY
+              then ok=1; break; fi
+            done
+            if [ "$ok" = 0 ]; then
+              xcrun simctl spawn "$udid" log show --last 3m --predicate 'process == "DaikiMusic"' --style compact > "screenshots/$screen-diagnostic.txt" || true
+              echo "::error::Blank simulator view: $screen"
+            fi
+          done
+          test "$(find screenshots -name '*.png' | wc -l | tr -d ' ')" = 2
+          if cmp -s screenshots/artist.png screenshots/album.png; then echo "::error::Artist and album identical"; exit 1; fi
+          test -z "$(find screenshots -name '*-diagnostic.txt' -print -quit)"
+      - name: Upload actual simulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: DaikiMusic-iOS-V7-artist-album-QA
+          path: ios-native/screenshots
+          if-no-files-found: error
