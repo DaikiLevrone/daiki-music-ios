@@ -42,4 +42,32 @@ final class MusicTests: XCTestCase {
         let track=MediaTrack(id:"yt:test",title:"Example",artist:"Example Artist",source:.youtubeMetadata,externalURL:URL(string:"https://music.youtube.com/"))
         XCTAssertFalse(track.canPlay)
     }
+
+    @MainActor func testAuthorizedSourcePreservesCatalogIdentity() throws {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        let library=MusicLibrary(folder:dir)
+        let track=MediaTrack(id:"yt:synthetic",title:"Example",artist:"Example Artist",source:.youtubeMetadata,externalURL:URL(string:"https://music.youtube.com/watch?v=synthetic"))
+        XCTAssertNil(library.resolvedTrack(track))
+        XCTAssertNil(library.attachAuthorizedURL(URL(string:"https://music.youtube.com/watch?v=synthetic")!,to:track))
+        let linked=try XCTUnwrap(library.attachAuthorizedURL(URL(string:"https://example.invalid/authorized-audio.m4a")!,to:track))
+        XCTAssertEqual(linked.id,track.id)
+        XCTAssertEqual(linked.title,track.title)
+        XCTAssertEqual(library.resolvedTrack(track),linked)
+        XCTAssertEqual(MusicLibrary(folder:dir).resolvedTrack(track),linked)
+        XCTAssertFalse(MusicLibrary.isDirectAudioURL(URL(string:"https://media.googlevideo.com/file")!))
+    }
+
+    @MainActor func testMissingSourceStaysInsideNativePlayer() {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        let library=MusicLibrary(folder:dir)
+        let player=MusicPlayer(library:library)
+        let metadata=MediaTrack(id:"yt:example",title:"Example",artist:"Example artist",source:.youtubeMetadata)
+        player.play(metadata)
+        XCTAssertNil(player.current)
+        XCTAssertEqual(player.requestedSource,metadata)
+        player.cancelSource()
+        XCTAssertNil(player.requestedSource)
+    }
 }

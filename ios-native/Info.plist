@@ -21,9 +21,9 @@
 	<key>CFBundleShortVersionString</key>
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>7</string>
 	<key>GoogleClientID</key>
-	<string>UNCONFIGURED</string>
+	<string>781722745804-o0cvklpmnhh02nlgd318iek66g2pej02.apps.googleusercontent.com</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIBackgroundModes</key>
@@ -45,5 +45,18 @@
 	</array>
 	<key>UISupportsDocumentBrowser</key>
 	<false/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>app.daiki.music.ios.google</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.781722745804-o0cvklpmnhh02nlgd318iek66g2pej02</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

@@ -16,6 +16,14 @@ import Foundation
     @Published var repeatMode = 0
     @Published var shuffle = false
     @Published var error: String?
+    @Published var requestedSource: MediaTrack?
+    private var requestedContext: [MediaTrack]?
+    func completeSource(_ linked: MediaTrack) {
+        let context=requestedContext
+        requestedSource=nil;requestedContext=nil
+        play(linked,in:context)
+    }
+    func cancelSource() { requestedSource=nil;requestedContext=nil }
     @Published private(set) var currentArtwork: UIImage?
     private let engine=AVPlayer()
     let library: MusicLibrary
@@ -59,11 +67,14 @@ import Foundation
         try AVAudioSession.sharedInstance().setActive(true)
     }
     func play(_ track: MediaTrack, in items: [MediaTrack]?=nil){
-        guard let url=library.audioURL(track) else {error="Este título está en tu catálogo, pero no tiene una fuente de audio autorizada para AVPlayer.";return}
-        if let items {queue=items.filter{$0.canPlay};if !queue.contains(where:{$0.id==track.id}){queue.insert(track,at:0)}}
-        else if !queue.contains(where:{$0.id==track.id}){queue=[track]}
-        index=queue.firstIndex(where:{$0.id==track.id}) ?? 0
-        load(track,url:url)
+        guard let playable=library.resolvedTrack(track),let url=library.audioURL(playable) else {
+            requestedContext=items;requestedSource=track;return
+        }
+        requestedSource=nil;requestedContext=nil
+        if let items {queue=items.compactMap{library.resolvedTrack($0)};if !queue.contains(where:{$0.id==playable.id}){queue.insert(playable,at:0)}}
+        else if !queue.contains(where:{$0.id==playable.id}){queue=[playable]}
+        index=queue.firstIndex(where:{$0.id==playable.id}) ?? 0
+        load(playable,url:url)
     }
     private func load(_ t:MediaTrack,url:URL){
         do{try activateAudio()}catch{self.error=error.localizedDescription;return}
@@ -98,7 +109,7 @@ import Foundation
     func rewindOrPrevious(){if elapsed>3{seek(0)}else if index>0{jump(index-1)}else{seek(0)}}
     func next(){if index+1<queue.count{jump(index+1)}else if repeatMode==2,!queue.isEmpty{jump(0)}else{pause()}}
     func jump(_ i:Int){guard queue.indices.contains(i),let url=library.audioURL(queue[i])else{return};index=i;load(queue[i],url:url)}
-    func enqueue(_ t:MediaTrack, next: Bool=false){guard t.canPlay else{return};if next{queue.insert(t,at:min(index+1,queue.count))}else{queue.append(t)}}
+    func enqueue(_ t:MediaTrack, next: Bool=false){guard let linked=library.resolvedTrack(t) else{return};if next{queue.insert(linked,at:min(index+1,queue.count))}else{queue.append(linked)}}
     func moveQueue(from:IndexSet,to:Int){
         let playingID=current?.id;let moving=from.sorted().map{queue[$0]};for i in from.sorted(by:>){queue.remove(at:i)}
         let target=max(0,min(queue.count,to-from.filter{$0<to}.count));queue.insert(contentsOf:moving,at:target)

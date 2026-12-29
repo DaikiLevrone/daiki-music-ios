@@ -80,8 +80,8 @@ enum MusicMath {
     @Published var error: String?
     private struct Persisted: Codable { var tracks: [MediaTrack]; var favorites: Set<String>; var history: [String]; var lyrics: [String: [LyricCue]] }
     let folder: URL
-    init() {
-        folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("DaikiLibrary", isDirectory: true)
+    init(folder overrideFolder:URL?=nil) {
+        folder = overrideFolder ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("DaikiLibrary", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: folder.appendingPathComponent("library.json")), let m = try? JSONDecoder().decode(Persisted.self, from: data) {
             local=m.tracks; favorites=m.favorites; history=m.history; lyrics=m.lyrics
@@ -136,7 +136,7 @@ enum MusicMath {
     func noteHeard(_ t: MediaTrack) { if history.first == t.id { return }; history.removeAll { $0 == t.id }; history.insert(t.id, at:0); history=Array(history.prefix(200)); save() }
     func toggleFavorite(_ t: MediaTrack) { if favorites.remove(t.id) == nil { favorites.insert(t.id) }; save() }
     func addAuthorizedURL(title:String,artist:String,url:URL) {
-        guard url.scheme=="https",url.host != nil,!title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{error="Introduce un nombre y una URL HTTPS de audio autorizada.";return}
+        guard Self.isDirectAudioURL(url),!title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{error="Introduce un nombre y una URL HTTPS de audio autorizada.";return}
         local.insert(MediaTrack(id:UUID().uuidString,title:title,artist:artist.isEmpty ? "Audio de tu biblioteca":artist,source:.authorizedURL,streamURL:url),at:0);save()
     }
     func importAudio(_ input: URL) async {
@@ -163,10 +163,46 @@ enum MusicMath {
         let scoped=url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do { let lrc=try String(contentsOf:url,encoding:.utf8); let cues=TimedLyrics.parse(lrc); if cues.isEmpty { error="El archivo no contiene marcas de tiempo LRC.";return }; lyrics[track.id]=cues;save() } catch { self.error=error.localizedDescription }
     }
+    func resolvedTrack(_ track: MediaTrack) -> MediaTrack? {
+        if let saved = local.first(where: { $0.id == track.id && $0.canPlay }), audioURL(saved) != nil { return saved }
+        return track.canPlay && audioURL(track) != nil ? track : nil
+    }
+    static func isDirectAudioURL(_ url:URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host=url.host?.lowercased(), !host.isEmpty,
+              url.user == nil,url.password == nil else{return false}
+        return !["youtube.com","youtu.be","googlevideo.com"].contains(where:{host == $0 || host.hasSuffix("."+$0)})
+    }
+    @discardableResult
+    func attachAuthorizedURL(_ url: URL, to track: MediaTrack) -> MediaTrack? {
+        guard Self.isDirectAudioURL(url) else {
+            error = "Introduce una URL HTTPS de audio que tengas autorización para reproducir."; return nil
+        }
+        var linked=track
+        linked.source = .authorizedURL; linked.streamURL = url; linked.fileName = nil
+        local.removeAll { $0.id == linked.id }; local.insert(linked, at:0); save()
+        return linked
+    }
+    func attachAudio(_ input: URL, to track: MediaTrack) async -> MediaTrack? {
+        let scoped=input.startAccessingSecurityScopedResource(); defer { if scoped { input.stopAccessingSecurityScopedResource() } }
+        let file=UUID().uuidString+"."+(input.pathExtension.isEmpty ? "m4a" : input.pathExtension)
+        let target=folder.appendingPathComponent(file)
+        do {
+            try FileManager.default.copyItem(at:input,to:target)
+            let asset=AVURLAsset(url:target)
+            guard try await asset.load(.isPlayable), !(try await asset.loadTracks(withMediaType:.audio)).isEmpty else {
+                try? FileManager.default.removeItem(at:target);error="El archivo no es un audio compatible.";return nil
+            }
+            let duration=try await asset.load(.duration).seconds
+            var linked=track;linked.source = .file;linked.fileName = file;linked.streamURL=nil
+            linked.duration=duration.isFinite ? duration : nil
+            local.removeAll { $0.id == linked.id };local.insert(linked,at:0);save()
+            return linked
+        } catch { try? FileManager.default.removeItem(at:target);self.error=error.localizedDescription;return nil }
+    }
     func audioURL(_ t: MediaTrack) -> URL? {
         guard t.canPlay else { return nil }
         if let f=t.fileName, !f.contains("/"), !f.contains("..") { let url=folder.appendingPathComponent(f); return FileManager.default.fileExists(atPath:url.path) ? url : nil }
-        return t.streamURL?.scheme=="https" ? t.streamURL : nil
+        return t.streamURL.flatMap{Self.isDirectAudioURL($0) ? $0 : nil}
     }
     func imageURL(_ t: MediaTrack) -> URL? { if let f=t.artworkFile,!f.contains("/"),!f.contains(".."){return folder.appendingPathComponent(f)}; return t.artwork }
 }
